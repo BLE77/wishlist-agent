@@ -253,6 +253,7 @@ export function evaluatePurchasePolicy({ item, profile, policy, signals }) {
 }
 
 export function buildWishlistPreviewResponse({ normalized, profile, scraped }) {
+  const ai = scraped?.ai || null;
   const clarification = buildClarificationState({
     normalized,
     profile,
@@ -272,10 +273,18 @@ export function buildWishlistPreviewResponse({ normalized, profile, scraped }) {
     missingFields: clarification.missingFields,
     desiredVariant: {
       size: profile.jeansSize || '',
-      color: '',
+      color: ai?.detectedColor || '',
     },
     detectedSize: profile.jeansSize,
-    detectedColor: null,
+    detectedColor: ai?.detectedColor || null,
+    fallbackSearchQuery: ai?.fallbackSearchQuery || null,
+    assistantNotes: ai?.notes || null,
+    ai: ai
+      ? {
+        provider: ai.provider,
+        model: ai.model,
+      }
+      : null,
     scrapeMetadata: scraped?.raw?.metadata || {},
   };
 

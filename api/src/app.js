@@ -5,6 +5,7 @@ import { cors } from 'hono/cors';
 import { getAddress, isAddress, recoverMessageAddress } from 'viem';
 
 import { parseAlliumWebhookPayload, verifyAlliumWebhook } from './lib/allium.js';
+import { createAnthropicPreviewEnricher } from './lib/anthropic.js';
 import { scrapeProductPage as defaultScrapeProductPage } from './lib/firecrawl.js';
 import { buildNotificationStatus, normalizeNotificationPreferences, validateNotificationPreferences } from './lib/notifications.js';
 import { createOwsService, deriveOwsChainId } from './lib/ows.js';
@@ -525,6 +526,8 @@ function buildIntegrationStatus({ env = process.env, profile = {}, walletContext
     env,
   });
   const alliumConfigured = Boolean(env.ALLIUM_WEBHOOK_SECRET || env.ALLIUM_API_KEY);
+  const anthropicConfigured = Boolean(String(env.ANTHROPIC_API_KEY || '').trim());
+  const anthropicModel = String(env.ANTHROPIC_MODEL || 'claude-3-5-haiku-latest').trim();
 
   return {
     treasury: {
@@ -546,6 +549,10 @@ function buildIntegrationStatus({ env = process.env, profile = {}, walletContext
         configured: notifications.integrations.xmtp.configured,
         live: notifications.integrations.xmtp.live,
         environment: notifications.integrations.xmtp.environment,
+      },
+      anthropic: {
+        configured: anthropicConfigured,
+        model: anthropicConfigured ? anthropicModel : null,
       },
     },
   };
@@ -1093,7 +1100,7 @@ async function buildPublicWishlistResponse(storage, shareSlug) {
   };
 }
 
-async function createPreview({ body, profile, scrapeProductPage }) {
+async function createPreview({ body, profile, scrapeProductPage, previewEnricher }) {
   const sourceType = resolveSourceType(body);
 
   if (sourceType === SOURCE_TYPES.SCREENSHOT) {
@@ -1125,13 +1132,37 @@ async function createPreview({ body, profile, scrapeProductPage }) {
 
   try {
     const scraped = await scrapeProductPage(body.sourceUrl);
-    const normalized = normalizeWishlistItem({ sourceUrl: body.sourceUrl, scraped });
+    const enrichment = previewEnricher?.configured
+      ? await previewEnricher.enrichProductPreview({
+        sourceUrl: body.sourceUrl,
+        scraped,
+        profile,
+      }).catch(() => null)
+      : null;
+    const normalized = normalizeWishlistItem({
+      sourceUrl: body.sourceUrl,
+      scraped: {
+        ...scraped,
+        title: enrichment?.normalizedTitle || scraped.title,
+        category: enrichment?.productType === 'digital'
+          ? 'digital download'
+          : scraped.category,
+      },
+    });
+    const normalizedWithAi = {
+      ...normalized,
+      merchant: enrichment?.merchant || normalized.merchant,
+      productType: enrichment?.productType || normalized.productType,
+    };
 
     return {
       data: buildWishlistPreviewResponse({
-        normalized,
+        normalized: normalizedWithAi,
         profile,
-        scraped,
+        scraped: {
+          ...scraped,
+          ai: enrichment,
+        },
       }),
     };
   } catch (error) {
@@ -1188,10 +1219,15 @@ export async function createApp({
   owsService = createOwsService(),
   defaultUserId = process.env.DEMO_USER_ID || 'demo-user',
   env = process.env,
+  previewEnricher = null,
 } = {}) {
   await storage.initialize();
 
   const app = new Hono();
+  const resolvedPreviewEnricher = previewEnricher || createAnthropicPreviewEnricher({
+    apiKey: env.ANTHROPIC_API_KEY,
+    model: env.ANTHROPIC_MODEL,
+  });
   const sessionManager = createSessionManager(env);
   const walletChallengeManager = createWalletChallengeManager(env);
   const allowGuestBootstrap = parseBool(
@@ -1241,7 +1277,8 @@ export async function createApp({
       storageBackend: storage.backend,
       fundingStrategy: 'crypto_first',
       provisioningAvailable: owsService.canProvision(profile),
-      firecrawlConfigured: Boolean(process.env.FIRECRAWL_API_KEY),
+      firecrawlConfigured: Boolean(env.FIRECRAWL_API_KEY),
+      anthropicConfigured: Boolean(String(env.ANTHROPIC_API_KEY || '').trim()),
       sourceTypes: Object.values(SOURCE_TYPES),
       purchaseModes: Object.values(PURCHASE_MODES),
       walletContext: serializeWalletContextResponse(walletContext, { includeIdentifiers: false }),
@@ -1774,7 +1811,7 @@ export async function createApp({
     const body = await c.req.json();
     const userId = sanitizeUserId(c.get('sessionUserId'));
     const profile = userId ? await storage.getProfile(userId) : PREVIEW_PROFILE_FALLBACK;
-    const result = await createPreview({ body, profile, scrapeProductPage });
+    const result = await createPreview({ body, profile, scrapeProductPage, previewEnricher: resolvedPreviewEnricher });
 
     if (result.error) {
       return c.json({ error: result.error }, result.status);
@@ -1787,7 +1824,7 @@ export async function createApp({
     const body = await c.req.json();
     const userId = sanitizeUserId(c.get('sessionUserId'));
     const profile = userId ? await storage.getProfile(userId) : PREVIEW_PROFILE_FALLBACK;
-    const result = await createPreview({ body, profile, scrapeProductPage });
+    const result = await createPreview({ body, profile, scrapeProductPage, previewEnricher: resolvedPreviewEnricher });
 
     if (result.error) {
       return c.json({ error: result.error }, result.status);

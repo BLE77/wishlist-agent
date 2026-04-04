@@ -11,7 +11,7 @@ import { createOwsService } from '../src/lib/ows.js';
 import { MemoryStorage } from '../src/lib/storage/index.js';
 import { CLARIFICATION_STATUS, ITEM_STATUSES, PURCHASE_MODES, SOURCE_TYPES } from '../src/lib/wishlist.js';
 
-async function createTestContext({ scrapeProductPage, owsService, storage, env } = {}) {
+async function createTestContext({ scrapeProductPage, previewEnricher, owsService, storage, env } = {}) {
   const resolvedStorage = storage || new MemoryStorage();
   const app = await createApp({
     storage: resolvedStorage,
@@ -28,6 +28,7 @@ async function createTestContext({ scrapeProductPage, owsService, storage, env }
         },
       },
     })),
+    previewEnricher: previewEnricher || { configured: false, enrichProductPreview: async () => null },
     owsService: owsService || createOwsService({
       env: {
         OWS_MODE: 'mock',
@@ -79,6 +80,43 @@ test('link preview returns a draft with clarification fields and profile autofil
     response.body.missingFields.map((entry) => entry.field),
     ['size', 'color', 'exact_variant'],
   );
+});
+
+test('link preview uses anthropic enrichment when configured', async () => {
+  const app = await createTestApp({
+    previewEnricher: {
+      configured: true,
+      enrichProductPreview: async () => ({
+        provider: 'anthropic',
+        model: 'claude-test',
+        normalizedTitle: 'Levi\'s 501 Original Fit Jeans',
+        merchant: 'levi.com',
+        productType: 'physical',
+        detectedColor: 'Dark Wash',
+        fallbackSearchQuery: 'Levi 501 Original Fit Dark Wash',
+        notes: 'Classic straight-leg jeans in a dark wash.',
+      }),
+    },
+  });
+  const response = await json(app, '/api/wishlist/items/preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+    }),
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.normalizedTitle, 'Levi\'s 501 Original Fit Jeans');
+  assert.equal(response.body.merchant, 'levi.com');
+  assert.equal(response.body.detectedColor, 'Dark Wash');
+  assert.equal(response.body.fallbackSearchQuery, 'Levi 501 Original Fit Dark Wash');
+  assert.equal(response.body.assistantNotes, 'Classic straight-leg jeans in a dark wash.');
+  assert.deepEqual(response.body.ai, {
+    provider: 'anthropic',
+    model: 'claude-test',
+  });
 });
 
 test('screenshot preview returns a placeholder draft with structured missing fields', async () => {

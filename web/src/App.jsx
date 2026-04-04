@@ -1763,7 +1763,7 @@ export default function App() {
           <p className="subtle-copy">
             {guestMode
               ? 'Paste the first product link now. Preview the item, answer the size and color questions, and only then connect a wallet to save the wishlist.'
-              : 'Use Firecrawl to preview the item, then confirm the budget and variant before saving it to the queue.'}
+              : 'Preview the item, then confirm the budget and variant before saving it to the queue.'}
           </p>
         </div>
         <form className="stack" onSubmit={preview ? handleConfirmImport : handlePreview}>
@@ -1867,8 +1867,11 @@ export default function App() {
                   </div>
                   <h3>{preview.normalizedTitle || preview.title || 'Untitled item'}</h3>
                   <p>
-                    Firecrawl preview ready. Detected size {preview.detectedSize || profile.jeansSize}, detected color {preview.detectedColor || 'Blue'}.
+                    Preview ready. Detected size {preview.detectedSize || profile.jeansSize}, detected color {preview.detectedColor || 'Blue'}.
                   </p>
+                  {preview.assistantNotes && (
+                    <p>{preview.assistantNotes}</p>
+                  )}
                 </div>
               </article>
 
