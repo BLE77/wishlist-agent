@@ -1746,6 +1746,11 @@ export default function App() {
             <p className="lede">
               Owner identity now comes from a signed Base wallet challenge. That session unlocks your private wishlist, treasury, and policy controls.
             </p>
+            <div className="hero-actions">
+              <button type="button" onClick={handleWalletLogin} disabled={busyAction === 'wallet-auth'}>
+                {busyAction === 'wallet-auth' ? 'Connecting wallet...' : 'WANT!'}
+              </button>
+            </div>
             <div className="hero-pills">
               <span className="pill">Wallet signature -&gt; owner session</span>
               <span className="pill">OWS treasury -&gt; managed wallet</span>
