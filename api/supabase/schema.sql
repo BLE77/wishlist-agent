@@ -6,6 +6,7 @@ create table if not exists users (
 
 create table if not exists profiles (
   user_id text primary key references users(id) on delete cascade,
+  auth_wallet_address text,
   full_name text not null,
   email text not null,
   has_shipping_address boolean not null default false,
@@ -24,6 +25,10 @@ create table if not exists profiles (
   created_at timestamptz not null default timezone('utc', now()),
   updated_at timestamptz not null default timezone('utc', now())
 );
+
+create unique index if not exists profiles_auth_wallet_address_idx
+  on profiles ((lower(auth_wallet_address)))
+  where auth_wallet_address is not null;
 
 create table if not exists wallet_contexts (
   user_id text primary key references users(id) on delete cascade,

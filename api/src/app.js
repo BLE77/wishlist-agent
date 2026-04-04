@@ -2,6 +2,7 @@ import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { getAddress, isAddress, recoverMessageAddress } from 'viem';
 
 import { parseAlliumWebhookPayload, verifyAlliumWebhook } from './lib/allium.js';
 import { scrapeProductPage as defaultScrapeProductPage } from './lib/firecrawl.js';
@@ -133,6 +134,106 @@ function createSessionManager(env = {}) {
     readFromRequest(c) {
       return verify(readBearerToken(c));
     },
+  };
+}
+
+function createWalletChallengeManager(env = {}) {
+  const explicitSecret = String(env.WALLET_AUTH_SECRET || env.SESSION_SECRET || '').trim();
+  const secret = explicitSecret || `wishlist-agent-wallet-auth-${randomUUID()}`;
+  const ttlMsCandidate = Number(env.WALLET_AUTH_TTL_MS || 1000 * 60 * 10);
+  const ttlMs = Number.isFinite(ttlMsCandidate) && ttlMsCandidate > 0
+    ? ttlMsCandidate
+    : 1000 * 60 * 10;
+
+  function sign(payload) {
+    return createHmac('sha256', secret).update(payload).digest('base64url');
+  }
+
+  function issue({ address, requestedByUserId = null }) {
+    const issuedAt = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+    const nonce = randomUUID();
+    const payload = JSON.stringify({
+      type: 'wallet_auth_challenge',
+      address,
+      nonce,
+      issuedAt,
+      expiresAt,
+      requestedByUserId,
+    });
+    const encodedPayload = Buffer.from(payload).toString('base64url');
+    const signature = sign(encodedPayload);
+
+    return {
+      token: `${encodedPayload}.${signature}`,
+      nonce,
+      issuedAt,
+      expiresAt,
+      address,
+      requestedByUserId,
+    };
+  }
+
+  function verify(token) {
+    if (!token) return null;
+
+    const [encodedPayload, signature] = String(token).split('.');
+    if (!encodedPayload || !signature) return null;
+
+    const expectedSignature = sign(encodedPayload);
+
+    try {
+      if (!timingSafeEqual(Buffer.from(signature), Buffer.from(expectedSignature))) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+
+    try {
+      const payload = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8'));
+      if (payload?.type !== 'wallet_auth_challenge' || !payload?.address || !payload?.expiresAt || !payload?.nonce) {
+        return null;
+      }
+      if (new Date(payload.expiresAt).getTime() <= Date.now()) return null;
+      return payload;
+    } catch {
+      return null;
+    }
+  }
+
+  return { issue, verify };
+}
+
+function normalizeWalletAddress(value) {
+  const candidate = String(value || '').trim();
+  if (!candidate || !isAddress(candidate)) return null;
+  return getAddress(candidate);
+}
+
+function buildWalletAuthMessage({ address, nonce, issuedAt, expiresAt }) {
+  return [
+    'Sign in to Wishlist Agent with your Base wallet.',
+    '',
+    `Address: ${address}`,
+    `Nonce: ${nonce}`,
+    `Issued At: ${issuedAt}`,
+    `Expires At: ${expiresAt}`,
+    '',
+    'This request will not send a blockchain transaction.',
+  ].join('\n');
+}
+
+function buildWalletUserId(walletAddress) {
+  return `wallet-${String(walletAddress || '').trim().toLowerCase().replace(/^0x/, '')}`;
+}
+
+function serializeAuthIdentity(profile = {}) {
+  const walletAddress = profile.authWalletAddress || null;
+  return {
+    method: walletAddress ? 'wallet' : 'anonymous',
+    walletAddress,
+    walletLinked: Boolean(walletAddress),
   };
 }
 
@@ -764,6 +865,7 @@ function mergeNotificationPreferences(current = {}, patch = {}) {
 function serializeProfileResponse(profile, env) {
   return {
     ...profile,
+    auth: serializeAuthIdentity(profile),
     notificationPreferences: normalizeNotificationPreferences(profile.notificationPreferences || {}),
     share: publicShareResponse(profile),
     notifications: buildNotificationStatus({
@@ -1086,10 +1188,13 @@ export async function createApp({
 
   const app = new Hono();
   const sessionManager = createSessionManager(env);
+  const walletChallengeManager = createWalletChallengeManager(env);
   app.use('*', cors());
   app.use('/api/*', async (c, next) => {
     const path = c.req.path;
     const isPublicRoute = path === '/api/session/bootstrap'
+      || path === '/api/auth/wallet/challenge'
+      || path === '/api/auth/wallet/verify'
       || path.startsWith('/api/public/')
       || path === '/api/integrations/allium/webhook';
     const session = sessionManager.readFromRequest(c);
@@ -1145,6 +1250,7 @@ export async function createApp({
       userId,
       isDefaultUser: userId === defaultUserId,
       session,
+      auth: serializeAuthIdentity(profile),
       profile: serializeProfileResponse(profile, env),
       walletContext: serializeWalletContextResponse(walletContext),
       notifications: buildNotificationStatus({
@@ -1251,6 +1357,7 @@ export async function createApp({
       userId,
       isDefaultUser: userId === defaultUserId,
       session,
+      auth: serializeAuthIdentity(ensured.profile),
       requestHeaders: {
         authorization: `Bearer ${session.token}`,
       },
@@ -1285,6 +1392,141 @@ export async function createApp({
         preferences: profile.notificationPreferences || {},
         env,
       }),
+    });
+  });
+
+  app.post('/api/auth/wallet/challenge', async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const address = normalizeWalletAddress(body.address || body.walletAddress);
+
+    if (!address) {
+      return c.json({
+        error: 'A valid EVM wallet address is required',
+        reason: 'invalid_wallet_address',
+      }, 422);
+    }
+
+    const activeUserId = sanitizeUserId(c.get('sessionUserId'));
+    const challenge = walletChallengeManager.issue({
+      address,
+      requestedByUserId: activeUserId || null,
+    });
+
+    return c.json({
+      walletAddress: address,
+      challengeToken: challenge.token,
+      message: buildWalletAuthMessage(challenge),
+      nonce: challenge.nonce,
+      issuedAt: challenge.issuedAt,
+      expiresAt: challenge.expiresAt,
+      network: 'base',
+      requestedByUserId: challenge.requestedByUserId,
+    }, 201);
+  });
+
+  app.post('/api/auth/wallet/verify', async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const address = normalizeWalletAddress(body.address || body.walletAddress);
+    const signature = String(body.signature || '').trim();
+    const challengeToken = String(body.challengeToken || '').trim();
+
+    if (!address || !signature || !challengeToken) {
+      return c.json({
+        error: 'Address, signature, and challenge token are required',
+        reason: 'missing_wallet_auth_fields',
+      }, 422);
+    }
+
+    const challenge = walletChallengeManager.verify(challengeToken);
+    if (!challenge) {
+      return c.json({
+        error: 'Wallet challenge is invalid or expired',
+        reason: 'invalid_or_expired_wallet_challenge',
+      }, 401);
+    }
+
+    if (normalizeWalletAddress(challenge.address) !== address) {
+      return c.json({
+        error: 'Wallet challenge does not match the requested address',
+        reason: 'wallet_challenge_address_mismatch',
+      }, 401);
+    }
+
+    const message = buildWalletAuthMessage(challenge);
+    let recoveredAddress = null;
+
+    try {
+      recoveredAddress = normalizeWalletAddress(await recoverMessageAddress({
+        message,
+        signature,
+      }));
+    } catch {
+      recoveredAddress = null;
+    }
+
+    if (!recoveredAddress || recoveredAddress !== address) {
+      return c.json({
+        error: 'Wallet signature verification failed',
+        reason: 'invalid_wallet_signature',
+      }, 401);
+    }
+
+    const activeUserId = sanitizeUserId(c.get('sessionUserId'));
+    const linkedProfile = await storage.getProfileByWalletAddress?.(address);
+
+    if (activeUserId && linkedProfile && linkedProfile.userId !== activeUserId) {
+      return c.json({
+        error: 'This wallet is already linked to another account',
+        reason: 'wallet_already_linked',
+        linkedUserId: linkedProfile.userId,
+      }, 409);
+    }
+
+    const userId = linkedProfile?.userId || activeUserId || buildWalletUserId(address);
+    const currentProfile = await storage.getProfile(userId);
+    const nextProfile = await storage.upsertProfile(userId, {
+      authWalletAddress: address,
+      email: currentProfile.email || `${userId}@example.com`,
+    });
+    const ensured = await ensureProvisionedWalletContext({
+      storage,
+      owsService,
+      userId,
+    });
+
+    await storage.createAuditLog(
+      buildAuditLog({
+        userId,
+        eventType: activeUserId ? 'wallet_linked' : 'wallet_authenticated',
+        detail: activeUserId
+          ? 'Linked a Base wallet to the active Wishlist Agent session.'
+          : 'Authenticated into Wishlist Agent with a Base wallet signature.',
+        metadataJson: {
+          walletAddress: address,
+          requestedByUserId: challenge.requestedByUserId,
+        },
+      }),
+    );
+
+    const session = sessionManager.issue(userId);
+
+    return c.json({
+      userId,
+      isDefaultUser: userId === defaultUserId,
+      session,
+      auth: serializeAuthIdentity(nextProfile),
+      requestHeaders: {
+        authorization: `Bearer ${session.token}`,
+      },
+      profile: serializeProfileResponse(nextProfile, env),
+      walletContext: serializeWalletContextResponse(ensured.walletContext),
+      notifications: buildNotificationStatus({
+        preferences: nextProfile.notificationPreferences || {},
+        env,
+      }),
+      integrations: buildIntegrationStatus({ env, profile: nextProfile, walletContext: ensured.walletContext, owsService }),
+      share: publicShareResponse(nextProfile),
+      walletProvisioned: Boolean(ensured.provisioned || ensured.alreadyProvisioned),
     });
   });
 

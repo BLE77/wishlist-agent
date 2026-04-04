@@ -48,6 +48,15 @@ export class MemoryStorage {
     return clone(this.snapshot.profiles.find((profile) => profile.userId === userId));
   }
 
+  async getProfileByWalletAddress(walletAddress) {
+    if (!walletAddress) return null;
+
+    const normalized = String(walletAddress).trim().toLowerCase();
+    return clone(
+      this.snapshot.profiles.find((profile) => String(profile.authWalletAddress || '').trim().toLowerCase() === normalized) || null,
+    );
+  }
+
   async upsertProfile(userId, patch) {
     const current = await this.getProfile(userId);
     const next = {

@@ -14,6 +14,7 @@ import {
 function toProfileRow(profile) {
   return {
     user_id: profile.userId,
+    auth_wallet_address: profile.authWalletAddress,
     full_name: profile.fullName,
     email: profile.email,
     has_shipping_address: profile.hasShippingAddress,
@@ -37,6 +38,7 @@ function toProfileRow(profile) {
 function fromProfileRow(row) {
   return {
     userId: row.user_id,
+    authWalletAddress: row.auth_wallet_address,
     fullName: row.full_name,
     email: row.email,
     hasShippingAddress: row.has_shipping_address,
@@ -292,6 +294,15 @@ export class PostgresStorage {
         add column if not exists provisioned_at timestamptz
     `);
     await this.query(`
+      alter table if exists profiles
+        add column if not exists auth_wallet_address text
+    `);
+    await this.query(`
+      create unique index if not exists profiles_auth_wallet_address_idx
+        on profiles ((lower(auth_wallet_address)))
+        where auth_wallet_address is not null
+    `);
+    await this.query(`
       update wallet_contexts
       set ows_policy_id = coalesce(
             ows_policy_id,
@@ -411,16 +422,17 @@ export class PostgresStorage {
     const profileRow = toProfileRow(defaultProfile);
     await this.query(
       `insert into profiles (
-        user_id, full_name, email, has_shipping_address, shipping_address,
+        user_id, auth_wallet_address, full_name, email, has_shipping_address, shipping_address,
         jeans_size, shirt_size, shoe_size, wallet_mode, treasury_asset,
         purchase_mode, focus_item_id, visibility, share_slug, share_token,
         notification_preferences_json, created_at, updated_at
        ) values (
-        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18
+        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18,$19
        )
        on conflict (user_id) do nothing`,
       [
         profileRow.user_id,
+        profileRow.auth_wallet_address,
         profileRow.full_name,
         profileRow.email,
         profileRow.has_shipping_address,
@@ -482,6 +494,15 @@ export class PostgresStorage {
     return fromProfileRow(rows[0]);
   }
 
+  async getProfileByWalletAddress(walletAddress) {
+    if (!walletAddress) return null;
+    const { rows } = await this.query(
+      `select * from profiles where lower(auth_wallet_address) = lower($1) limit 1`,
+      [walletAddress],
+    );
+    return rows[0] ? fromProfileRow(rows[0]) : null;
+  }
+
   async upsertProfile(userId, patch) {
     const current = await this.getProfile(userId);
     const next = { ...current, ...patch, userId, updatedAt: new Date().toISOString() };
@@ -489,14 +510,15 @@ export class PostgresStorage {
 
     const { rows } = await this.query(
       `insert into profiles (
-        user_id, full_name, email, has_shipping_address, shipping_address,
+        user_id, auth_wallet_address, full_name, email, has_shipping_address, shipping_address,
         jeans_size, shirt_size, shoe_size, wallet_mode, treasury_asset,
         purchase_mode, focus_item_id, visibility, share_slug, share_token,
         notification_preferences_json, created_at, updated_at
       ) values (
-        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18
+        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18,$19
       )
       on conflict (user_id) do update set
+        auth_wallet_address = excluded.auth_wallet_address,
         full_name = excluded.full_name,
         email = excluded.email,
         has_shipping_address = excluded.has_shipping_address,
@@ -515,7 +537,7 @@ export class PostgresStorage {
         updated_at = excluded.updated_at
       returning *`,
       [
-        row.user_id, row.full_name, row.email, row.has_shipping_address, row.shipping_address,
+        row.user_id, row.auth_wallet_address, row.full_name, row.email, row.has_shipping_address, row.shipping_address,
         row.jeans_size, row.shirt_size, row.shoe_size, row.wallet_mode, row.treasury_asset,
         row.purchase_mode, row.focus_item_id, row.visibility, row.share_slug, row.share_token,
         JSON.stringify(row.notification_preferences_json), row.created_at, row.updated_at,

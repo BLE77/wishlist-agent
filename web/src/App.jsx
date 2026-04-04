@@ -23,6 +23,7 @@ const DEFAULT_FORM = {
 };
 
 const DEFAULT_PROFILE = {
+  authWalletAddress: '',
   fullName: '',
   email: '',
   hasShippingAddress: false,
@@ -58,6 +59,7 @@ function normalizeProfile(profile = {}) {
   return {
     ...DEFAULT_PROFILE,
     ...profile,
+    authWalletAddress: profile.authWalletAddress || profile.auth_wallet_address || '',
     purchaseMode: profile.purchaseMode || profile.purchase_mode || 'priority_queue',
     focusItemId: profile.focusItemId ?? profile.focus_item_id ?? null,
     notificationsEnabled: profile.notificationsEnabled
@@ -214,6 +216,15 @@ function getNotificationChannelLabel(channel = '') {
   if (channel === 'sms') return 'SMS';
   if (channel === 'push') return 'Push';
   return 'In-app';
+}
+
+function hasInjectedWallet() {
+  return typeof window !== 'undefined' && typeof window.ethereum?.request === 'function';
+}
+
+function shortenWalletAddress(address = '') {
+  if (!address || address.length < 12) return address;
+  return `${address.slice(0, 6)}...${address.slice(-4)}`;
 }
 
 function getExecutionMode(item = {}) {
@@ -1078,6 +1089,7 @@ export default function App() {
   const [systemHealth, setSystemHealth] = useState(null);
   const reconcilePanelRef = useRef(null);
   const visibilityCopy = useMemo(() => getVisibilityCopy(profile || {}), [profile]);
+  const walletConnected = Boolean(profile?.authWalletAddress);
 
   async function load() {
     if (!routeState.isPublic) {
@@ -1163,6 +1175,68 @@ export default function App() {
       setShareMessage(message);
     }
   }, [fundingReturn]);
+
+  async function handleWalletLogin() {
+    if (!hasInjectedWallet()) {
+      setError('Install or unlock an injected Base-compatible wallet to sign in.');
+      return;
+    }
+
+    setBusyAction('wallet-auth');
+    setError('');
+
+    try {
+      const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+      const walletAddress = accounts?.[0];
+
+      if (!walletAddress) {
+        throw new Error('No wallet address was returned by the provider.');
+      }
+
+      const challenge = await request('/api/auth/wallet/challenge', {
+        method: 'POST',
+        body: JSON.stringify({ address: walletAddress }),
+      });
+
+      const signature = await window.ethereum.request({
+        method: 'personal_sign',
+        params: [challenge.message, walletAddress],
+      });
+
+      const verified = await request('/api/auth/wallet/verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          address: walletAddress,
+          signature,
+          challengeToken: challenge.challengeToken,
+        }),
+      });
+
+      saveStoredUserId(verified.userId);
+      if (verified.session?.token) {
+        saveStoredSessionToken(verified.session.token);
+      }
+
+      setProfile(normalizeProfile(verified.profile || {}));
+      setShareMessage(`Signed in with ${shortenWalletAddress(verified.auth?.walletAddress || walletAddress)}.`);
+      await load();
+    } catch (err) {
+      setError(err.message || 'Wallet sign-in failed');
+    } finally {
+      setBusyAction('');
+    }
+  }
+
+  function handleLogout() {
+    clearStoredSession();
+    setProfile(normalizeProfile(DEFAULT_PROFILE));
+    setItems([]);
+    setAuditLogs([]);
+    setShareMessage('Signed out of the current owner session.');
+    window.setTimeout(() => {
+      window.location.reload();
+    }, 50);
+  }
 
   const sortedItems = useMemo(() => sortByPriority(items), [items]);
   const mergedItems = useMemo(() => sortByPriority([...localScreenshotItems, ...items]), [items, localScreenshotItems]);
@@ -1878,6 +1952,29 @@ export default function App() {
             <p className="subtle-copy">These settings shape both eligibility and how the worker picks the next candidate.</p>
           </div>
           <form className="stack" onSubmit={handleProfileSave}>
+            <div className="visibility-note">
+              <strong>{walletConnected ? 'Wallet verified' : 'Wallet sign-in recommended'}</strong>
+              <span>
+                {walletConnected
+                  ? `This owner session is linked to ${shortenWalletAddress(profile.authWalletAddress)} on Base.`
+                  : 'Connect a Base wallet so this owner account persists across browsers and devices instead of staying a local guest session.'}
+              </span>
+            </div>
+            <div className="row">
+              <button type="button" onClick={handleWalletLogin} disabled={busyAction === 'wallet-auth'}>
+                {busyAction === 'wallet-auth'
+                  ? 'Connecting wallet...'
+                  : (walletConnected ? 'Reconnect Base wallet' : 'Connect Base wallet')}
+              </button>
+              <button type="button" className="secondary" onClick={handleLogout} disabled={busyAction === 'wallet-auth'}>
+                Sign out
+              </button>
+            </div>
+            {!hasInjectedWallet() && (
+              <p className="helper-copy">
+                No injected wallet was detected in this browser yet. Open the site in a browser with a Base-compatible wallet extension to sign in.
+              </p>
+            )}
             <div className="mode-section">
               <div className="mode-heading">
                 <strong>How should the agent buy?</strong>

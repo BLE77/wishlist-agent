@@ -4,6 +4,8 @@ import { mkdtemp, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
+import { privateKeyToAccount } from 'viem/accounts';
+
 import { createApp } from '../src/app.js';
 import { createOwsService } from '../src/lib/ows.js';
 import { MemoryStorage } from '../src/lib/storage/index.js';
@@ -888,6 +890,109 @@ test('production mode requires a valid session token for private API routes', as
 
   assert.equal(authenticated.status, 200);
   assert.equal(authenticated.body.email, 'prod@example.com');
+});
+
+test('wallet auth challenge and verify issues a reusable owner session', async () => {
+  const app = await createTestApp({
+    env: {
+      NODE_ENV: 'production',
+      SESSION_SECRET: 'test-session-secret',
+      WALLET_AUTH_SECRET: 'test-wallet-auth-secret',
+    },
+  });
+  const account = privateKeyToAccount('0x59c6995e998f97a5a0044976f094538c5f5b0f1f67d0b6b3d3e0f97958a3b161');
+
+  const challenge = await json(app, '/api/auth/wallet/challenge', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      address: account.address,
+    }),
+  });
+
+  assert.equal(challenge.status, 201);
+  assert.equal(challenge.body.walletAddress, account.address);
+  assert.ok(challenge.body.challengeToken);
+  assert.match(challenge.body.message, /Sign in to Wishlist Agent with your Base wallet/);
+
+  const signature = await account.signMessage({ message: challenge.body.message });
+
+  const verified = await json(app, '/api/auth/wallet/verify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      address: account.address,
+      signature,
+      challengeToken: challenge.body.challengeToken,
+    }),
+  });
+
+  assert.equal(verified.status, 200);
+  assert.equal(verified.body.auth.method, 'wallet');
+  assert.equal(verified.body.auth.walletAddress, account.address);
+  assert.equal(verified.body.profile.authWalletAddress, account.address);
+  assert.ok(verified.body.session?.token);
+
+  const session = await json(app, '/api/session', {
+    method: 'GET',
+    headers: {
+      authorization: `Bearer ${verified.body.session.token}`,
+    },
+  });
+
+  assert.equal(session.status, 200);
+  assert.equal(session.body.auth.method, 'wallet');
+  assert.equal(session.body.profile.authWalletAddress, account.address);
+});
+
+test('wallet auth can link a Base wallet onto an existing owner session', async () => {
+  const app = await createTestApp({
+    env: {
+      NODE_ENV: 'production',
+      SESSION_SECRET: 'test-session-secret',
+      WALLET_AUTH_SECRET: 'test-wallet-auth-secret',
+    },
+  });
+  const account = privateKeyToAccount('0x8b3a350cf5c34c9194ca85829f7c2d75a4b8bf1f67d0b6b3d3e0f97958a3b162');
+
+  const bootstrap = await json(app, '/api/session/bootstrap', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'wallet-link@example.com',
+      fullName: 'Wallet Link',
+      provisionWallet: false,
+    }),
+  });
+
+  const challenge = await json(app, '/api/auth/wallet/challenge', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      authorization: `Bearer ${bootstrap.body.session.token}`,
+    },
+    body: JSON.stringify({
+      address: account.address,
+    }),
+  });
+
+  const signature = await account.signMessage({ message: challenge.body.message });
+  const verified = await json(app, '/api/auth/wallet/verify', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      authorization: `Bearer ${bootstrap.body.session.token}`,
+    },
+    body: JSON.stringify({
+      address: account.address,
+      signature,
+      challengeToken: challenge.body.challengeToken,
+    }),
+  });
+
+  assert.equal(verified.status, 200);
+  assert.equal(verified.body.userId, bootstrap.body.userId);
+  assert.equal(verified.body.profile.authWalletAddress, account.address);
 });
 
 test('public funding intent rejects disabled fiat onramp providers', async () => {

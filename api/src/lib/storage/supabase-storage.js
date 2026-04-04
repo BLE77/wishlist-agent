@@ -10,6 +10,7 @@ import {
 function toProfileRow(profile) {
   return {
     user_id: profile.userId,
+    auth_wallet_address: profile.authWalletAddress,
     full_name: profile.fullName,
     email: profile.email,
     has_shipping_address: profile.hasShippingAddress,
@@ -33,6 +34,7 @@ function toProfileRow(profile) {
 function fromProfileRow(row) {
   return {
     userId: row.user_id,
+    authWalletAddress: row.auth_wallet_address,
     fullName: row.full_name,
     email: row.email,
     hasShippingAddress: row.has_shipping_address,
@@ -254,6 +256,16 @@ export class SupabaseStorage {
       this.supabase.from('profiles').select('*').eq('user_id', userId).single(),
     );
     return fromProfileRow(data);
+  }
+
+  async getProfileByWalletAddress(walletAddress) {
+    if (!walletAddress) return null;
+
+    const data = await throwOnError(
+      this.supabase.from('profiles').select('*').ilike('auth_wallet_address', walletAddress).limit(1).maybeSingle(),
+    );
+
+    return data ? fromProfileRow(data) : null;
   }
 
   async upsertProfile(userId, patch) {

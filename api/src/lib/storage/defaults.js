@@ -70,6 +70,7 @@ export function createDefaultProfile(userId = DEMO_USER_ID) {
   const displayName = userId === DEMO_USER_ID ? 'Demo User' : humanizeUserId(userId);
   return {
     userId,
+    authWalletAddress: null,
     fullName: displayName,
     email: userId === DEMO_USER_ID ? 'demo@example.com' : `${sanitizeIdSegment(userId)}@example.com`,
     hasShippingAddress: true,
