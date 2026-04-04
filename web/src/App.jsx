@@ -1552,15 +1552,20 @@ export default function App() {
     setBusyAction('switch-treasury');
 
     try {
-      await request('/api/profile', {
+      const response = await request('/api/profile', {
         method: 'POST',
         body: JSON.stringify({
           treasuryAsset: 'USDC',
           provisionWallet: true,
         }),
       });
-      setProfile((current) => ({ ...current, treasuryAsset: 'USDC' }));
-      setShareMessage('Treasury is switching to USDC on Base so live x402-compatible execution can be armed.');
+      setProfile(normalizeProfile(response));
+      const nextFundingAddress = response?.walletContext?.fundingAddress || null;
+      setShareMessage(
+        nextFundingAddress
+          ? `Treasury switched to USDC on Base. Fund ${formatTreasuryAddress(nextFundingAddress)} with real USDC, then reconcile the deposit.`
+          : 'Treasury is switching to USDC on Base so live x402-compatible execution can be armed.',
+      );
       await load();
     } catch (err) {
       setError(err.message);
