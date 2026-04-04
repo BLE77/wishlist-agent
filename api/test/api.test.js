@@ -1207,6 +1207,89 @@ test('item execution endpoint returns actionable execution state', async () => {
   assert.equal(response.body.approval.status, 'pending');
 });
 
+test('item execution endpoint includes the latest purchase attempt summary', async () => {
+  const { app, storage } = await createTestContext();
+  const saved = await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+      size: '34',
+      color: 'Blue',
+      confirmAnswers: true,
+      maxPrice: 90,
+      fundingGoal: 88,
+    }),
+  });
+
+  await storage.createPurchaseAttempt({
+    id: 'attempt-execution-latest',
+    userId: 'demo-user',
+    itemId: saved.body.id,
+    jobId: 'job-execution-latest',
+    attemptNumber: 1,
+    state: 'awaiting_onchain_funds',
+    quotedPrice: 88,
+    finalPrice: null,
+    paymentRail: 'x402',
+    merchant: 'shop.example.com',
+    errorCode: 'provider_http_402',
+    errorDetail: 'Waiting for real onchain funds.',
+    createdAt: '2026-04-04T00:00:00.000Z',
+    completedAt: '2026-04-04T00:01:00.000Z',
+  });
+
+  const response = await json(app, `/api/wishlist/items/${saved.body.id}/execution`, {
+    method: 'GET',
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.latestPurchaseAttempt.state, 'awaiting_onchain_funds');
+  assert.equal(response.body.latestPurchaseAttempt.errorCode, 'provider_http_402');
+});
+
+test('wishlist items list includes the latest purchase attempt summary for each item', async () => {
+  const { app, storage } = await createTestContext();
+  const saved = await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/base-gift-card',
+      size: '34',
+      color: 'Blue',
+      confirmAnswers: true,
+      executionMode: 'gift_card_fallback',
+      maxPrice: 50,
+      fundingGoal: 50,
+    }),
+  });
+
+  await storage.createPurchaseAttempt({
+    id: 'attempt-list-latest',
+    userId: 'demo-user',
+    itemId: saved.body.id,
+    jobId: 'job-list-latest',
+    attemptNumber: 1,
+    state: 'awaiting_onchain_funds',
+    quotedPrice: 50,
+    paymentRail: 'mpp',
+    merchant: 'laso.finance',
+    errorCode: 'provider_http_402',
+    errorDetail: 'Waiting for onchain funds.',
+    createdAt: '2026-04-04T00:00:00.000Z',
+  });
+
+  const response = await json(app, '/api/wishlist/items', {
+    method: 'GET',
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body[0].latestPurchaseAttempt.state, 'awaiting_onchain_funds');
+  assert.equal(response.body[0].latestPurchaseAttempt.paymentRail, 'mpp');
+});
+
 test('execute endpoint queues an attempt_purchase job when the item is ready', async () => {
   const { app, storage } = await createTestContext();
   await storage.upsertWalletContext('demo-user', {

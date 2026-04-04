@@ -854,6 +854,18 @@ export class PostgresStorage {
     return entry;
   }
 
+  async getLatestPurchaseAttemptByItem(userId, itemId) {
+    const { rows } = await this.query(
+      `select *
+       from purchase_attempts
+       where user_id = $1 and item_id = $2
+       order by created_at desc
+       limit 1`,
+      [userId, itemId],
+    );
+    return rows[0] ? fromGenericRow(rows[0]) : null;
+  }
+
   async findOpenAgentJob(userId, { jobType, itemId = null } = {}) {
     const params = [userId, jobType];
     let sql = `

@@ -560,6 +560,23 @@ function serializeWalletContextResponse(walletContext = {}, { includeIdentifiers
   return serialized;
 }
 
+function serializePurchaseAttemptSummary(attempt = null) {
+  if (!attempt) return null;
+
+  return {
+    id: attempt.id ?? null,
+    state: attempt.state ?? null,
+    quotedPrice: attempt.quotedPrice ?? null,
+    finalPrice: attempt.finalPrice ?? null,
+    paymentRail: attempt.paymentRail ?? null,
+    merchant: attempt.merchant ?? null,
+    errorCode: attempt.errorCode ?? null,
+    errorDetail: attempt.errorDetail ?? null,
+    createdAt: attempt.createdAt ?? null,
+    completedAt: attempt.completedAt ?? null,
+  };
+}
+
 function serializeOwsSetupPlan(plan = {}, { includeTokenPath = true } = {}) {
   if (!plan || typeof plan !== 'object') {
     return plan;
@@ -578,7 +595,7 @@ function serializeOwsSetupPlan(plan = {}, { includeTokenPath = true } = {}) {
   };
 }
 
-function serializeItemResponse({ item, profile, walletContext }) {
+function serializeItemResponse({ item, profile, walletContext, purchaseAttempt = null }) {
   const serialized = serializeWishlistItem({ item, profile });
   return {
     ...serialized,
@@ -586,6 +603,7 @@ function serializeItemResponse({ item, profile, walletContext }) {
       item: serialized,
       walletContext,
     }),
+    latestPurchaseAttempt: serializePurchaseAttemptSummary(purchaseAttempt),
   };
 }
 
@@ -912,7 +930,17 @@ async function listSerializedItems(storage, userId) {
     storage.listWishlistItems(userId),
   ]);
 
-  return rankWishlistItems(items, profile).map((item) => serializeItemResponse({ item, profile, walletContext }));
+  const rankedItems = rankWishlistItems(items, profile);
+  const purchaseAttempts = await Promise.all(
+    rankedItems.map((item) => storage.getLatestPurchaseAttemptByItem?.(userId, item.id) ?? null),
+  );
+
+  return rankedItems.map((item, index) => serializeItemResponse({
+    item,
+    profile,
+    walletContext,
+    purchaseAttempt: purchaseAttempts[index],
+  }));
 }
 
 async function buildPublicWishlistResponse(storage, shareSlug) {
@@ -1679,10 +1707,11 @@ export async function createApp({
   app.get('/api/wishlist/items/:id/execution', async (c) => {
     const userId = getUserId(c, defaultUserId);
     const { id } = c.req.param();
-    const [item, profile, walletContext] = await Promise.all([
+    const [item, profile, walletContext, purchaseAttempt] = await Promise.all([
       storage.getWishlistItem(userId, id),
       storage.getProfile(userId),
       storage.getWalletContext(userId),
+      storage.getLatestPurchaseAttemptByItem?.(userId, id) ?? null,
     ]);
 
     if (!item) return c.json({ error: 'Item not found' }, 404);
@@ -1695,6 +1724,7 @@ export async function createApp({
       approval: serialized.approval,
       evaluation: serialized.evaluation,
       monitoring: serialized.monitoring,
+      latestPurchaseAttempt: serializePurchaseAttemptSummary(purchaseAttempt),
     });
   });
 

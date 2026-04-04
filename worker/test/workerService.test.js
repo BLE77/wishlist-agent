@@ -488,6 +488,82 @@ test('procured fallback instruments are recorded without marking the item purcha
   assert.equal(snapshot.auditLogs[1].eventType, 'gift_card_fallback_procured');
 });
 
+test('provider-side payment rails wait for real onchain funds instead of failing terminally', async () => {
+  const repository = new MemoryWorkerRepository(createSeed({
+    items: [
+      {
+        id: 'item-laso-auth',
+        userId: 'demo-user',
+        normalizedTitle: 'Nintendo Gift Card via Laso',
+        merchant: 'laso.finance',
+        status: 'confirmed',
+        currentPrice: 25,
+        maxPrice: 25,
+        fundedAmount: 25,
+        reservedAmount: 25,
+        priority: 1,
+        autoBuyEnabled: true,
+        confidenceScore: 0.95,
+        productType: 'digital',
+        desiredVariant: { denomination: '25' },
+        selectedVariant: { denomination: '25' },
+        paymentRail: 'mpp',
+        executionMode: 'gift_card_fallback',
+        fallbackProvider: 'laso',
+        fallbackProductType: 'gift_card',
+        fallbackSearchQuery: 'nintendo',
+        finalApprovalRequired: false,
+        createdAt: '2026-04-03T21:00:00.000Z',
+      },
+    ],
+    jobs: [
+      {
+        id: 'job-awaiting-funds',
+        userId: 'demo-user',
+        itemId: 'item-laso-auth',
+        jobType: 'attempt_purchase',
+        state: 'pending',
+        runAt: '2026-04-03T21:30:00.000Z',
+        payload: { purchaseAttemptId: 'attempt-awaiting-funds' },
+      },
+    ],
+    purchaseAttempts: [
+      {
+        id: 'attempt-awaiting-funds',
+        userId: 'demo-user',
+        itemId: 'item-laso-auth',
+        state: 'queued',
+      },
+    ],
+  }));
+  const paymentAdapter = {
+    getSpendReadiness() {
+      return {
+        state: 'live_ready',
+      };
+    },
+    async executePurchase() {
+      return {
+        status: 'failed',
+        code: 'provider_http_402',
+        httpStatus: 402,
+        message: 'The treasury wallet still needs real onchain USDC on Base before the x402 auth charge can succeed.',
+      };
+    },
+  };
+  const now = () => new Date('2026-04-03T21:31:00.000Z');
+  const worker = createWorkerService({ repository, paymentAdapter, now, logger: { info() {} } });
+
+  await worker.runOnce();
+  const snapshot = repository.snapshot();
+  const attempt = snapshot.purchaseAttempts.find((entry) => entry.id === 'attempt-awaiting-funds');
+
+  assert.equal(attempt.state, 'awaiting_onchain_funds');
+  assert.equal(attempt.errorCode, 'provider_http_402');
+  assert.equal(snapshot.jobs.find((job) => job.id === 'job-awaiting-funds').state, 'completed');
+  assert.equal(snapshot.auditLogs[0].eventType, 'purchase_waiting_for_onchain_funds');
+});
+
 test('unsupported x402 spend network blocks purchase attempts without retrying', async () => {
   const repository = new MemoryWorkerRepository(createSeed({
     jobs: [

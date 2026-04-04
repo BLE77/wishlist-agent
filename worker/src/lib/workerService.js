@@ -16,6 +16,13 @@ import { resolveWalletScope, summarizeWalletScope } from './walletScope.js';
 const DEFAULT_JOB_LIMIT = 5;
 const DEFAULT_RETRY_DELAY_MS = 60_000;
 
+function isAwaitingOnchainFundsResult(result = {}) {
+  if (!result || typeof result !== 'object') return false;
+  if (result.code === 'provider_http_402') return true;
+  if (result.code === 'laso_auth_missing_token') return true;
+  return false;
+}
+
 function buildDefaultNotificationReadiness(channels = []) {
   const readiness = Object.fromEntries(
     SUPPORTED_NOTIFICATION_CHANNELS.map((channel) => [channel, {
@@ -590,6 +597,34 @@ export function createWorkerService({
       await repository.completeJob(job.id, {
         purchaseAttemptId,
         procuredState,
+        result,
+      });
+      return;
+    }
+
+    if (isAwaitingOnchainFundsResult(result)) {
+      await repository.updatePurchaseAttempt(purchaseAttemptId, {
+        state: 'awaiting_onchain_funds',
+        errorCode: result.code ?? 'awaiting_onchain_funds',
+        errorDetail: result.message ?? 'The treasury wallet still needs confirmed onchain funds before this payment rail can proceed.',
+        completedAt: now().toISOString(),
+      });
+      await repository.appendAuditLog({
+        userId: job.userId,
+        itemId: item.id,
+        jobId: job.id,
+        purchaseAttemptId,
+        eventType: 'purchase_waiting_for_onchain_funds',
+        detail: result.message ?? 'The treasury wallet still needs confirmed onchain funds before this payment rail can proceed.',
+        metadata: {
+          result,
+          spendReadiness,
+          walletScope: summarizeWalletScope(walletScope),
+        },
+      });
+      await repository.completeJob(job.id, {
+        purchaseAttemptId,
+        waitingForOnchainFunds: true,
         result,
       });
       return;

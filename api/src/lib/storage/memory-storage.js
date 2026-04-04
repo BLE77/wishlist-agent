@@ -186,6 +186,11 @@ export class MemoryStorage {
     return clone(entry);
   }
 
+  async getLatestPurchaseAttemptByItem(userId, itemId) {
+    const attempt = this.snapshot.purchaseAttempts.find((entry) => entry.userId === userId && entry.itemId === itemId);
+    return clone(attempt || null);
+  }
+
   async findOpenAgentJob(userId, { jobType, itemId = null } = {}) {
     const job = this.snapshot.agentJobs.find((entry) => {
       const isOpen = ['pending', 'claimed', 'retry_scheduled'].includes(entry.state);

@@ -455,6 +455,65 @@ function getExecutionActivityCopy(log = {}) {
   };
 }
 
+function getPurchaseAttemptCopy(attempt = {}) {
+  if (!attempt?.state) return null;
+
+  const state = String(attempt.state || '').toLowerCase();
+  const lines = [
+    attempt.paymentRail ? `Rail: ${attempt.paymentRail}` : null,
+    attempt.merchant ? `Merchant: ${attempt.merchant}` : null,
+    attempt.quotedPrice !== null && attempt.quotedPrice !== undefined
+      ? `Quoted: ${formatMoney(attempt.quotedPrice)}`
+      : null,
+  ].filter(Boolean);
+
+  if (state === 'awaiting_onchain_funds') {
+    return {
+      label: 'Waiting for onchain funds',
+      detail: attempt.errorDetail || 'The selected spend path needs confirmed onchain funds before the worker can continue.',
+      lines,
+    };
+  }
+
+  if (state === 'queued' || state === 'evaluating' || state === 'payment_pending') {
+    return {
+      label: 'Execution in progress',
+      detail: attempt.errorDetail || 'The worker has an execution attempt in flight for this item.',
+      lines,
+    };
+  }
+
+  if (state === 'succeeded') {
+    return {
+      label: 'Execution succeeded',
+      detail: attempt.errorDetail || 'The latest execution attempt completed successfully.',
+      lines,
+    };
+  }
+
+  if (state === 'policy_denied') {
+    return {
+      label: 'Blocked by policy',
+      detail: attempt.errorDetail || 'The latest execution attempt was denied by policy.',
+      lines,
+    };
+  }
+
+  if (state === 'failed' || state === 'retryable') {
+    return {
+      label: 'Execution failed',
+      detail: attempt.errorDetail || 'The latest execution attempt failed.',
+      lines,
+    };
+  }
+
+  return {
+    label: String(state || 'Execution update').replace(/_/g, ' '),
+    detail: attempt.errorDetail || 'The latest execution attempt updated its state.',
+    lines,
+  };
+}
+
 function getRouteState() {
   if (typeof window === 'undefined') {
     return { isPublic: false, shareSlug: 'wishlist-agent' };
@@ -2094,6 +2153,7 @@ export default function App() {
             const executionStateCopy = getExecutionStateCopy(item);
             const finalApprovalCopy = getFinalApprovalCopy(item);
             const executionActivity = getExecutionActivityCopy(latestExecutionEventByItem.get(item.id));
+            const purchaseAttemptCopy = getPurchaseAttemptCopy(item.latestPurchaseAttempt || item.latest_purchase_attempt);
             const railCopy = executionModeCopy;
             const canRunExecution = Boolean(item.execution?.readiness?.canQueueExecution);
 
@@ -2176,6 +2236,18 @@ export default function App() {
                         <p className="inline-note">{executionActivity.detail}</p>
                         {executionActivity.lines.map((line) => (
                           <p key={`${item.id}-${line}`} className="inline-note">{line}</p>
+                        ))}
+                      </>
+                    )}
+                    {purchaseAttemptCopy && (
+                      <>
+                        <div className="summary-chip">
+                          <span>Latest attempt</span>
+                          <strong>{purchaseAttemptCopy.label}</strong>
+                        </div>
+                        <p className="inline-note">{purchaseAttemptCopy.detail}</p>
+                        {purchaseAttemptCopy.lines.map((line) => (
+                          <p key={`${item.id}-attempt-${line}`} className="inline-note">{line}</p>
                         ))}
                       </>
                     )}

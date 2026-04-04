@@ -508,6 +508,21 @@ export class SupabaseStorage {
     return entry;
   }
 
+  async getLatestPurchaseAttemptByItem(userId, itemId) {
+    const { data } = await throwOnError(
+      this.supabase
+        .from('purchase_attempts')
+        .select('*')
+        .eq('user_id', userId)
+        .eq('item_id', itemId)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+    );
+
+    return data ? fromGenericRow(data) : null;
+  }
+
   async findOpenAgentJob(userId, { jobType, itemId = null } = {}) {
     let query = this.supabase
       .from('agent_jobs')
