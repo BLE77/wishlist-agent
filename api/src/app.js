@@ -1189,10 +1189,14 @@ export async function createApp({
   const app = new Hono();
   const sessionManager = createSessionManager(env);
   const walletChallengeManager = createWalletChallengeManager(env);
+  const allowGuestBootstrap = parseBool(
+    env.SESSION_ALLOW_GUEST_BOOTSTRAP,
+    !sessionManager.enforceTokens,
+  );
   app.use('*', cors());
   app.use('/api/*', async (c, next) => {
     const path = c.req.path;
-    const isPublicRoute = path === '/api/session/bootstrap'
+    const isPublicRoute = (path === '/api/session/bootstrap' && allowGuestBootstrap)
       || path === '/api/auth/wallet/challenge'
       || path === '/api/auth/wallet/verify'
       || path.startsWith('/api/public/')
@@ -1275,6 +1279,13 @@ export async function createApp({
     const requestedUserId = sanitizeUserId(body.userId || c.req.header('x-user-id') || c.req.header('x-demo-user-id'));
     const authenticatedSession = sessionManager.readFromRequest(c);
     const authenticatedUserId = sanitizeUserId(authenticatedSession?.userId);
+
+    if (!allowGuestBootstrap && !authenticatedUserId) {
+      return c.json({
+        error: 'Connect a wallet to start an owner session',
+        reason: 'guest_bootstrap_disabled',
+      }, 403);
+    }
 
     if (authenticatedUserId && requestedUserId && requestedUserId !== authenticatedUserId) {
       return c.json({

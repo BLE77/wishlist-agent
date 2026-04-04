@@ -859,6 +859,7 @@ test('production mode requires a valid session token for private API routes', as
   const app = await createTestApp({
     env: {
       NODE_ENV: 'production',
+      SESSION_ALLOW_GUEST_BOOTSTRAP: 'true',
     },
   });
 
@@ -890,6 +891,27 @@ test('production mode requires a valid session token for private API routes', as
 
   assert.equal(authenticated.status, 200);
   assert.equal(authenticated.body.email, 'prod@example.com');
+});
+
+test('production mode disables anonymous session bootstrap by default', async () => {
+  const app = await createTestApp({
+    env: {
+      NODE_ENV: 'production',
+      SESSION_SECRET: 'prod-session-secret',
+    },
+  });
+
+  const bootstrap = await json(app, '/api/session/bootstrap', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'blocked@example.com',
+      provisionWallet: false,
+    }),
+  });
+
+  assert.equal(bootstrap.status, 401);
+  assert.equal(bootstrap.body.reason, 'missing_or_invalid_session');
 });
 
 test('wallet auth challenge and verify issues a reusable owner session', async () => {
@@ -951,6 +973,7 @@ test('wallet auth can link a Base wallet onto an existing owner session', async 
       NODE_ENV: 'production',
       SESSION_SECRET: 'test-session-secret',
       WALLET_AUTH_SECRET: 'test-wallet-auth-secret',
+      SESSION_ALLOW_GUEST_BOOTSTRAP: 'true',
     },
   });
   const account = privateKeyToAccount('0x8b3a350cf5c34c9194ca85829f7c2d75a4b8bf1f67d0b6b3d3e0f97958a3b162');

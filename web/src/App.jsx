@@ -1087,6 +1087,7 @@ export default function App() {
   const [fundingReturn] = useState(() => getFundingReturnState());
   const [shareMessage, setShareMessage] = useState('');
   const [systemHealth, setSystemHealth] = useState(null);
+  const [authRequired, setAuthRequired] = useState(() => !routeState.isPublic && !loadStoredSessionToken());
   const reconcilePanelRef = useRef(null);
   const visibilityCopy = useMemo(() => getVisibilityCopy(profile || {}), [profile]);
   const walletConnected = Boolean(profile?.authWalletAddress);
@@ -1101,22 +1102,23 @@ export default function App() {
           if (session.session?.token) {
             saveStoredSessionToken(session.session.token);
           }
+          setAuthRequired(false);
         } catch (error) {
           if (error.status !== 401) {
             throw error;
           }
+          setAuthRequired(true);
         }
       }
 
       if (!loadStoredSessionToken()) {
-        const bootstrap = await request('/api/session/bootstrap', {
-          method: 'POST',
-          body: JSON.stringify({}),
-        }, { includeUser: false });
-        saveStoredUserId(bootstrap.userId);
-        if (bootstrap.session?.token) {
-          saveStoredSessionToken(bootstrap.session.token);
-        }
+        const healthData = await request('/health', {}, { includeUser: false }).catch(() => null);
+        setSystemHealth(healthData);
+        setProfile(normalizeProfile(DEFAULT_PROFILE));
+        setItems([]);
+        setAuditLogs([]);
+        setAuthRequired(true);
+        return;
       }
     }
 
@@ -1153,6 +1155,7 @@ export default function App() {
     setProfile(normalizeProfile(profileData));
     setItems(sortByPriority(itemsData));
     setAuditLogs(auditData);
+    setAuthRequired(false);
   }
 
   useEffect(() => {
@@ -1217,6 +1220,7 @@ export default function App() {
         saveStoredSessionToken(verified.session.token);
       }
 
+      setAuthRequired(false);
       setProfile(normalizeProfile(verified.profile || {}));
       setShareMessage(`Signed in with ${shortenWalletAddress(verified.auth?.walletAddress || walletAddress)}.`);
       await load();
@@ -1229,6 +1233,7 @@ export default function App() {
 
   function handleLogout() {
     clearStoredSession();
+    setAuthRequired(true);
     setProfile(normalizeProfile(DEFAULT_PROFILE));
     setItems([]);
     setAuditLogs([]);
@@ -1701,6 +1706,85 @@ export default function App() {
         treasuryContext={treasuryContext}
         onCopyTreasuryAddress={handleCopyTreasuryAddress}
       />
+    );
+  }
+
+  if (authRequired) {
+    return (
+      <div className="shell">
+        <section className="landing-grid">
+          <article className="info-card">
+            <span className="info-step">01</span>
+            <h3>Sign in with Base</h3>
+            <p>The private owner dashboard now requires a Base wallet signature. Guest owner sessions are disabled in production.</p>
+          </article>
+          <article className="info-card">
+            <span className="info-step">02</span>
+            <h3>Keep OWS separate</h3>
+            <p>Your browser wallet proves identity. The OWS wallet remains the managed treasury the worker spends from.</p>
+          </article>
+          <article className="info-card">
+            <span className="info-step">03</span>
+            <h3>Share page still works</h3>
+            <p>Public wishlist links stay open for gifting. Only the owner controls require wallet sign-in now.</p>
+          </article>
+        </section>
+
+        <header className="hero">
+          <div>
+            <p className="eyebrow">Owner access</p>
+            <h1>Connect a Base wallet to open the dashboard</h1>
+            <p className="lede">
+              Owner identity now comes from a signed Base wallet challenge. That session unlocks your private wishlist, treasury, and policy controls.
+            </p>
+            <div className="hero-pills">
+              <span className="pill">Wallet signature -&gt; owner session</span>
+              <span className="pill">OWS treasury -&gt; managed wallet</span>
+              <span className="pill">Public page -&gt; still giftable</span>
+            </div>
+          </div>
+          <div className="hero-card">
+            <div className="metric">
+              <span>Required auth</span>
+              <strong>Base wallet</strong>
+            </div>
+            <div className="metric">
+              <span>Treasury asset</span>
+              <strong>{profile.treasuryAsset || 'USDC'}</strong>
+            </div>
+            <div className="metric">
+              <span>Treasury network</span>
+              <strong>{systemHealth?.walletContext?.chainId || 'eip155:8453'}</strong>
+            </div>
+            <div className="metric">
+              <span>Wallet detected</span>
+              <strong>{hasInjectedWallet() ? 'Yes' : 'No'}</strong>
+            </div>
+          </div>
+        </header>
+
+        {error && <div className="error-banner">{error}</div>}
+
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <p className="section-kicker">Sign in</p>
+              <h2>Owner dashboard access</h2>
+            </div>
+            <p className="subtle-copy">Connect a Base-compatible wallet, sign the challenge once, and the server will issue the owner session token it already uses for the API.</p>
+          </div>
+          <div className="stack">
+            <button type="button" onClick={handleWalletLogin} disabled={busyAction === 'wallet-auth'}>
+              {busyAction === 'wallet-auth' ? 'Connecting wallet...' : 'Connect Base wallet'}
+            </button>
+            {!hasInjectedWallet() && (
+              <p className="helper-copy">
+                No injected wallet was detected in this browser. Open the site with a Base-compatible wallet extension or embedded wallet browser first.
+              </p>
+            )}
+          </div>
+        </section>
+      </div>
     );
   }
 
