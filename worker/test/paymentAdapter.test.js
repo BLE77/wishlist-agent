@@ -1,0 +1,348 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  NoopPaymentAdapter,
+  OwsCliPaymentAdapter,
+  isX402SupportedChain,
+  resolveSpendReadiness,
+  resolveFallbackReadiness,
+} from '../src/lib/paymentAdapter.js';
+
+test('resolveSpendReadiness marks default worker config as non-live treasury mode', () => {
+  const readiness = resolveSpendReadiness({});
+
+  assert.equal(readiness.state, 'non_live');
+  assert.equal(readiness.provider, 'ows');
+  assert.equal(readiness.ready, false);
+  assert.ok(readiness.requiredFields.includes('OWS_WALLET_ID'));
+});
+
+test('resolveSpendReadiness marks live-ready OWS config as ready', () => {
+  const readiness = resolveSpendReadiness({
+    WORKER_SPEND_MODE: 'live_ready',
+    WORKER_SPEND_PROVIDER: 'ows',
+    OWS_WALLET_ID: 'ows-demo-wallet',
+    OWS_AGENT_API_KEY_ID: 'ows_key_demo_shopper',
+    OWS_CHAIN_ID: 'base:mainnet',
+    OWS_TREASURY_ASSET: 'USDC',
+  });
+
+  assert.equal(readiness.state, 'live_ready');
+  assert.equal(readiness.ready, true);
+  assert.deepEqual(readiness.missingFields, []);
+});
+
+test('resolveSpendReadiness reports unsupported_network for XRPL treasury spend config', () => {
+  const readiness = resolveSpendReadiness({
+    WORKER_SPEND_MODE: 'live_ready',
+    WORKER_SPEND_PROVIDER: 'ows',
+    OWS_WALLET_ID: 'ows-demo-wallet',
+    OWS_AGENT_API_KEY_ID: 'ows_key_demo_shopper',
+    OWS_CHAIN_ID: 'xrpl:mainnet',
+    OWS_TREASURY_ASSET: 'RLUSD',
+  });
+
+  assert.equal(readiness.state, 'unsupported_network');
+  assert.equal(readiness.config.networkSupported, false);
+});
+
+test('isX402SupportedChain only accepts supported spend networks for this build', () => {
+  assert.equal(isX402SupportedChain('eip155:8453'), true);
+  assert.equal(isX402SupportedChain('base:mainnet'), true);
+  assert.equal(isX402SupportedChain('eip155:1'), false);
+  assert.equal(isX402SupportedChain('solana:mainnet'), false);
+  assert.equal(isX402SupportedChain('xrpl:mainnet'), false);
+});
+
+test('NoopPaymentAdapter surfaces explicit blocked status for non-live mode', async () => {
+  const adapter = new NoopPaymentAdapter({ env: {} });
+  const result = await adapter.executePurchase({ item: { normalizedTitle: 'Blue Jeans' } });
+
+  assert.equal(result.status, 'non_live');
+  assert.equal(result.code, 'non_live_treasury_mode');
+  assert.equal(result.readiness.state, 'non_live');
+});
+
+test('NoopPaymentAdapter surfaces live-ready status when env is configured', async () => {
+  const adapter = new NoopPaymentAdapter({
+    env: {
+      WORKER_SPEND_MODE: 'live_ready',
+      WORKER_SPEND_PROVIDER: 'ows',
+      OWS_WALLET_ID: 'ows-demo-wallet',
+      OWS_AGENT_API_KEY_ID: 'ows_key_demo_shopper',
+      OWS_CHAIN_ID: 'base:mainnet',
+      OWS_TREASURY_ASSET: 'USDC',
+    },
+  });
+  const result = await adapter.executePurchase({ item: { normalizedTitle: 'Blue Jeans' } });
+
+  assert.equal(result.status, 'live_ready');
+  assert.equal(result.code, 'live_adapter_stubbed');
+  assert.equal(result.readiness.state, 'live_ready');
+});
+
+test('NoopPaymentAdapter blocks unsupported x402 networks explicitly', async () => {
+  const adapter = new NoopPaymentAdapter({
+    env: {
+      WORKER_SPEND_MODE: 'live_ready',
+      WORKER_SPEND_PROVIDER: 'ows',
+      OWS_WALLET_ID: 'ows-demo-wallet',
+      OWS_AGENT_API_KEY_ID: 'ows_key_demo_shopper',
+      OWS_CHAIN_ID: 'xrpl:mainnet',
+      OWS_TREASURY_ASSET: 'RLUSD',
+    },
+  });
+  const result = await adapter.executePurchase({ item: { normalizedTitle: 'Blue Jeans' } });
+
+  assert.equal(result.status, 'unsupported_network');
+  assert.equal(result.code, 'x402_network_unsupported');
+  assert.equal(result.readiness.state, 'unsupported_network');
+});
+
+test('resolveFallbackReadiness reports gift-card fallback readiness from item config', () => {
+  const readiness = resolveFallbackReadiness({
+    executionMode: 'gift_card_fallback',
+    fallbackProvider: 'gift card',
+    fallbackProductType: 'gift card',
+  });
+
+  assert.equal(readiness.state, 'gift_card_fallback_ready');
+  assert.equal(readiness.provider, 'gift_card');
+  assert.equal(readiness.ready, true);
+  assert.deepEqual(readiness.missingFields, []);
+});
+
+test('NoopPaymentAdapter reports prepaid fallback as unconfigured when provider metadata is missing', async () => {
+  const adapter = new NoopPaymentAdapter({ env: {} });
+  const result = await adapter.executePurchase({
+    item: {
+      normalizedTitle: 'Blue Jeans',
+      executionMode: 'prepaid_card_fallback',
+    },
+  });
+
+  assert.equal(result.status, 'prepaid_card_fallback_unconfigured');
+  assert.equal(result.code, 'prepaid_card_fallback_missing_configuration');
+  assert.equal(result.fallback.provider, null);
+  assert.equal(result.fallback.expectedProvider, 'prepaid_card');
+  assert.equal(result.fallback.ready, false);
+});
+
+test('OwsCliPaymentAdapter executes a live x402 payment request when target url is configured', async () => {
+  const adapter = new OwsCliPaymentAdapter({
+    env: {
+      WORKER_SPEND_MODE: 'live_ready',
+      WORKER_SPEND_PROVIDER: 'ows',
+      OWS_WALLET_ID: 'ows-demo-wallet',
+      OWS_AGENT_API_KEY_ID: 'ows_key_demo_shopper',
+      OWS_CHAIN_ID: 'eip155:8453',
+      OWS_TREASURY_ASSET: 'USDC',
+    },
+    runPayRequest: ({ wallet, url, method, body }) => {
+      assert.equal(wallet, 'ows-demo-wallet');
+      assert.equal(url, 'https://pay.example.com/x402/blue-jeans');
+      assert.equal(method, 'GET');
+      assert.equal(body, null);
+      return {
+        status: 0,
+        stdout: '{"ok":true,"txHash":"0xabc"}',
+        stderr: '',
+      };
+    },
+  });
+
+  const result = await adapter.executePurchase({
+    purchaseAttemptId: 'attempt-live-x402',
+    walletScope: {
+      owsWalletId: 'ows-demo-wallet',
+      chainId: 'eip155:8453',
+    },
+    item: {
+      normalizedTitle: 'Blue Jeans',
+      currentPrice: 88,
+      paymentTargetUrl: 'https://pay.example.com/x402/blue-jeans',
+    },
+  });
+
+  assert.equal(result.status, 'succeeded');
+  assert.equal(result.provider, 'ows_pay_request');
+  assert.equal(result.response.txHash, '0xabc');
+});
+
+test('OwsCliPaymentAdapter surfaces gift-card fallback readiness without calling x402 execution', async () => {
+  let cliCalled = false;
+  const adapter = new OwsCliPaymentAdapter({
+    env: {
+      WORKER_SPEND_MODE: 'live_ready',
+      WORKER_SPEND_PROVIDER: 'ows',
+      OWS_WALLET_ID: 'ows-demo-wallet',
+      OWS_AGENT_API_KEY_ID: 'ows_key_demo_shopper',
+      OWS_CHAIN_ID: 'eip155:8453',
+      OWS_TREASURY_ASSET: 'USDC',
+    },
+    runPayRequest: () => {
+      cliCalled = true;
+      return { status: 0, stdout: '{}', stderr: '' };
+    },
+  });
+
+  const result = await adapter.executePurchase({
+    purchaseAttemptId: 'attempt-fallback',
+    walletScope: {
+      owsWalletId: 'ows-demo-wallet',
+      chainId: 'eip155:8453',
+    },
+    item: {
+      normalizedTitle: 'Blue Jeans',
+      executionMode: 'gift_card_fallback',
+      fallbackProvider: 'gift_card',
+      fallbackProductType: 'gift_card',
+    },
+  });
+
+  assert.equal(result.status, 'gift_card_fallback_ready');
+  assert.equal(result.code, 'gift_card_fallback_adapter_stubbed');
+  assert.equal(result.fallback.provider, 'gift_card');
+  assert.equal(result.fallback.ready, true);
+  assert.equal(cliCalled, false);
+});
+
+test('OwsCliPaymentAdapter refuses live execution when the item has no x402 target url', async () => {
+  const adapter = new OwsCliPaymentAdapter({
+    env: {
+      WORKER_SPEND_MODE: 'live_ready',
+      WORKER_SPEND_PROVIDER: 'ows',
+      OWS_WALLET_ID: 'ows-demo-wallet',
+      OWS_AGENT_API_KEY_ID: 'ows_key_demo_shopper',
+      OWS_CHAIN_ID: 'eip155:8453',
+      OWS_TREASURY_ASSET: 'USDC',
+    },
+  });
+
+  const result = await adapter.executePurchase({
+    walletScope: {
+      owsWalletId: 'ows-demo-wallet',
+      chainId: 'eip155:8453',
+    },
+    item: {
+      normalizedTitle: 'Blue Jeans',
+    },
+  });
+
+  assert.equal(result.status, 'live_unconfigured');
+  assert.equal(result.code, 'x402_target_missing');
+});
+
+test('OwsCliPaymentAdapter does not fall back to the source product url for live spend', async () => {
+  const adapter = new OwsCliPaymentAdapter({
+    env: {
+      WORKER_SPEND_MODE: 'live_ready',
+      WORKER_SPEND_PROVIDER: 'ows',
+      OWS_WALLET_ID: 'ows-demo-wallet',
+      OWS_AGENT_API_KEY_ID: 'ows_key_demo_shopper',
+      OWS_CHAIN_ID: 'eip155:8453',
+      OWS_TREASURY_ASSET: 'USDC',
+    },
+  });
+
+  const result = await adapter.executePurchase({
+    walletScope: {
+      owsWalletId: 'ows-demo-wallet',
+      chainId: 'eip155:8453',
+    },
+    item: {
+      normalizedTitle: 'Blue Jeans',
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+    },
+  });
+
+  assert.equal(result.status, 'live_unconfigured');
+  assert.equal(result.code, 'x402_target_missing');
+});
+
+test('OwsCliPaymentAdapter fails closed when the worker wallet scope is missing a chain id', async () => {
+  const adapter = new OwsCliPaymentAdapter({
+    env: {
+      WORKER_SPEND_MODE: 'live_ready',
+      WORKER_SPEND_PROVIDER: 'ows',
+      OWS_WALLET_ID: 'ows-demo-wallet',
+      OWS_AGENT_API_KEY_ID: 'ows_key_demo_shopper',
+      OWS_CHAIN_ID: 'eip155:8453',
+      OWS_TREASURY_ASSET: 'USDC',
+    },
+  });
+
+  const result = await adapter.executePurchase({
+    walletScope: {
+      owsWalletId: 'ows-demo-wallet',
+    },
+    item: {
+      normalizedTitle: 'Blue Jeans',
+      paymentTargetUrl: 'https://pay.example.com/x402/blue-jeans',
+    },
+  });
+
+  assert.equal(result.status, 'live_unconfigured');
+  assert.equal(result.code, 'wallet_chain_missing');
+});
+
+test('OwsCliPaymentAdapter fails closed when the wallet scope chain mismatches the configured spend chain', async () => {
+  const adapter = new OwsCliPaymentAdapter({
+    env: {
+      WORKER_SPEND_MODE: 'live_ready',
+      WORKER_SPEND_PROVIDER: 'ows',
+      OWS_WALLET_ID: 'ows-demo-wallet',
+      OWS_AGENT_API_KEY_ID: 'ows_key_demo_shopper',
+      OWS_CHAIN_ID: 'eip155:8453',
+      OWS_TREASURY_ASSET: 'USDC',
+    },
+  });
+
+  const result = await adapter.executePurchase({
+    walletScope: {
+      owsWalletId: 'ows-demo-wallet',
+      chainId: 'xrpl:mainnet',
+    },
+    item: {
+      normalizedTitle: 'Blue Jeans',
+      paymentTargetUrl: 'https://pay.example.com/x402/blue-jeans',
+    },
+  });
+
+  assert.equal(result.status, 'failed');
+  assert.equal(result.code, 'wallet_chain_mismatch');
+});
+
+test('OwsCliPaymentAdapter fails closed when the OWS CLI is unavailable', async () => {
+  const adapter = new OwsCliPaymentAdapter({
+    env: {
+      WORKER_SPEND_MODE: 'live_ready',
+      WORKER_SPEND_PROVIDER: 'ows',
+      OWS_WALLET_ID: 'ows-demo-wallet',
+      OWS_AGENT_API_KEY_ID: 'ows_key_demo_shopper',
+      OWS_CHAIN_ID: 'eip155:8453',
+      OWS_TREASURY_ASSET: 'USDC',
+    },
+    runPayRequest: () => ({
+      status: null,
+      stdout: '',
+      stderr: '',
+      error: Object.assign(new Error('spawn ows ENOENT'), { code: 'ENOENT' }),
+    }),
+  });
+
+  const result = await adapter.executePurchase({
+    walletScope: {
+      owsWalletId: 'ows-demo-wallet',
+      chainId: 'eip155:8453',
+    },
+    item: {
+      normalizedTitle: 'Blue Jeans',
+      paymentTargetUrl: 'https://pay.example.com/x402/blue-jeans',
+    },
+  });
+
+  assert.equal(result.status, 'failed');
+  assert.equal(result.code, 'ows_cli_unavailable');
+});

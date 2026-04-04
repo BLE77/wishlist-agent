@@ -1,0 +1,19 @@
+{
+  "name": "wishlist-agent-worker",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "description": "Shared worker runtime for Wishlist Agent logical shopper agents",
+  "main": "src/index.js",
+  "scripts": {
+    "dev": "node src/index.js",
+    "start": "node src/index.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@noble/curves": "^2.0.1",
+    "@noble/hashes": "^2.0.1",
+    "@xmtp/node-sdk": "^6.0.0",
+    "pg": "^8.20.0"
+  }
+}

@@ -1,0 +1,157 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { evaluateWorkerPolicy, isItemAwaitingFinalApproval, selectCandidateItem } from '../src/lib/selection.js';
+
+const baseProfile = {
+  userId: 'demo-user',
+  hasShippingAddress: true,
+  purchaseMode: 'priority_queue',
+  focusItemId: null,
+};
+
+const baseWallet = {
+  userId: 'demo-user',
+  owsWalletId: 'ows-demo-wallet',
+  agentApiKeyId: 'ows_key_demo_shopper',
+  chainId: 'base:mainnet',
+  treasuryAsset: 'USDC',
+  fundingAddress: 'treasury-demo-address',
+  availableBalance: 120,
+};
+
+function createItem(overrides = {}) {
+  return {
+    id: 'item-1',
+    normalizedTitle: 'Demo Item',
+    merchant: 'shop.example.com',
+    status: 'active',
+    currentPrice: 88,
+    maxPrice: 90,
+    reservedAmount: 90,
+    priority: 1,
+    autoBuyEnabled: true,
+    confidenceScore: 0.9,
+    productType: 'physical',
+    desiredVariant: { size: '34', color: 'Blue' },
+    selectedVariant: { size: '34', color: 'Blue' },
+    paymentRail: 'x402',
+    createdAt: '2026-04-03T21:00:00.000Z',
+    ...overrides,
+  };
+}
+
+test('evaluateWorkerPolicy approves a funded, in-range item', () => {
+  const evaluation = evaluateWorkerPolicy({
+    item: createItem(),
+    profile: baseProfile,
+    walletContext: baseWallet,
+  });
+
+  assert.equal(evaluation.approved, true);
+  assert.deepEqual(evaluation.reasons, []);
+});
+
+test('priority_queue selects the lowest priority eligible item', () => {
+  const selection = selectCandidateItem({
+    profile: baseProfile,
+    walletContext: baseWallet,
+    items: [
+      createItem({ id: 'item-2', priority: 3 }),
+      createItem({ id: 'item-3', priority: 1 }),
+      createItem({ id: 'item-4', priority: 2 }),
+    ],
+  });
+
+  assert.equal(selection.item.id, 'item-3');
+  assert.equal(selection.reason, 'priority_queue_selected');
+});
+
+test('single_item_focus only selects the focused item', () => {
+  const selection = selectCandidateItem({
+    profile: {
+      ...baseProfile,
+      purchaseMode: 'single_item_focus',
+      focusItemId: 'item-4',
+    },
+    walletContext: baseWallet,
+    items: [
+      createItem({ id: 'item-3', priority: 1 }),
+      createItem({ id: 'item-4', priority: 3 }),
+    ],
+  });
+
+  assert.equal(selection.item.id, 'item-4');
+  assert.equal(selection.reason, 'focus_item_selected');
+});
+
+test('draft and clarification-needed items are never auto-selected', () => {
+  const selection = selectCandidateItem({
+    profile: baseProfile,
+    walletContext: baseWallet,
+    items: [
+      createItem({ id: 'item-draft', status: 'draft', priority: 1 }),
+      createItem({ id: 'item-clarify', status: 'clarification_needed', priority: 2 }),
+      createItem({ id: 'item-confirmed', status: 'confirmed', priority: 3 }),
+    ],
+  });
+
+  assert.equal(selection.item.id, 'item-confirmed');
+  assert.equal(selection.reason, 'priority_queue_selected');
+});
+
+test('wallet scope mismatches keep items out of the queue', () => {
+  const selection = selectCandidateItem({
+    profile: baseProfile,
+    walletContext: baseWallet,
+    items: [
+      createItem({
+        id: 'item-scope-mismatch',
+        owsWalletId: 'ows-other-wallet',
+        treasuryAsset: 'RLUSD',
+        priority: 1,
+      }),
+    ],
+  });
+
+  assert.equal(selection.item, null);
+  assert.equal(selection.reason, 'no_eligible_items');
+});
+
+test('items awaiting final approval are not auto-selected', () => {
+  const selection = selectCandidateItem({
+    profile: baseProfile,
+    walletContext: baseWallet,
+    items: [
+      createItem({
+        id: 'item-final-approval',
+        finalApprovalRequired: true,
+        finalApprovalStatus: 'pending',
+        priority: 1,
+      }),
+    ],
+  });
+
+  assert.equal(selection.item, null);
+  assert.equal(selection.reason, 'final_approval_pending');
+});
+
+test('approved final-approval items can be selected', () => {
+  const item = createItem({
+    id: 'item-final-approved',
+    finalApprovalRequired: true,
+    finalApprovalStatus: 'approved',
+    priority: 1,
+  });
+
+  assert.equal(isItemAwaitingFinalApproval(item), false);
+
+  const selection = selectCandidateItem({
+    profile: baseProfile,
+    walletContext: baseWallet,
+    items: [item],
+  });
+
+  assert.equal(selection.item.id, 'item-final-approved');
+  assert.equal(selection.reason, 'priority_queue_selected');
+});

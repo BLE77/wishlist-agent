@@ -1,0 +1,1198 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+
+import { createApp } from '../src/app.js';
+import { createOwsService } from '../src/lib/ows.js';
+import { MemoryStorage } from '../src/lib/storage/index.js';
+import { CLARIFICATION_STATUS, ITEM_STATUSES, PURCHASE_MODES, SOURCE_TYPES } from '../src/lib/wishlist.js';
+
+async function createTestContext({ scrapeProductPage, owsService, storage, env } = {}) {
+  const resolvedStorage = storage || new MemoryStorage();
+  const app = await createApp({
+    storage: resolvedStorage,
+    scrapeProductPage: scrapeProductPage || (async () => ({
+      title: 'Blue Jeans',
+      price: '$88.00',
+      imageUrl: 'https://images.example.com/blue-jeans.jpg',
+      category: 'apparel',
+      currency: 'USD',
+      confidenceScore: 0.91,
+      raw: {
+        metadata: {
+          title: 'Blue Jeans',
+        },
+      },
+    })),
+    owsService: owsService || createOwsService({
+      env: {
+        OWS_MODE: 'mock',
+      },
+    }),
+    defaultUserId: 'demo-user',
+    env: {
+      ALLIUM_ALLOW_INSECURE_WEBHOOKS: 'true',
+      ...(env || {}),
+    },
+  });
+
+  return {
+    app,
+    storage: resolvedStorage,
+  };
+}
+
+async function createTestApp(options) {
+  const { app } = await createTestContext(options);
+  return app;
+}
+
+async function json(app, path, options) {
+  const response = await app.request(path, options);
+  return {
+    status: response.status,
+    body: await response.json(),
+  };
+}
+
+test('link preview returns a draft with clarification fields and profile autofill', async () => {
+  const app = await createTestApp();
+  const response = await json(app, '/api/wishlist/items/preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+    }),
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.sourceType, SOURCE_TYPES.LINK);
+  assert.equal(response.body.status, 'draft');
+  assert.equal(response.body.clarificationStatus, CLARIFICATION_STATUS.NEEDS_USER_INPUT);
+  assert.equal(response.body.desiredVariant.size, '34');
+  assert.deepEqual(
+    response.body.missingFields.map((entry) => entry.field),
+    ['size', 'color', 'exact_variant'],
+  );
+});
+
+test('screenshot preview returns a placeholder draft with structured missing fields', async () => {
+  const app = await createTestApp();
+  const response = await json(app, '/api/wishlist/items/preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.SCREENSHOT,
+      sourceAssetUrl: 'https://cdn.example.com/screenshots/wishlist-item.png',
+    }),
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.sourceType, SOURCE_TYPES.SCREENSHOT);
+  assert.equal(response.body.status, 'draft');
+  assert.equal(response.body.clarificationStatus, CLARIFICATION_STATUS.NEEDS_USER_INPUT);
+  assert.deepEqual(
+    response.body.missingFields.map((entry) => entry.field),
+    ['merchant', 'price', 'size', 'color', 'exact_variant'],
+  );
+});
+
+test('confirm/save accepts explicit answers and stores an active screenshot-sourced item', async () => {
+  const app = await createTestApp();
+  const preview = await json(app, '/api/wishlist/items/preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.SCREENSHOT,
+      sourceAssetUrl: 'https://cdn.example.com/screenshots/wishlist-item.png',
+    }),
+  });
+
+  const saved = await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.SCREENSHOT,
+      draft: preview.body.draft,
+      sourceAssetUrl: 'https://cdn.example.com/screenshots/wishlist-item.png',
+      normalizedTitle: 'Screenshot hoodie',
+      merchant: 'capsule.example',
+      currentPrice: 125,
+      maxPrice: 130,
+      fundingGoal: 125,
+      size: 'L',
+      color: 'Black',
+      confirmAnswers: true,
+    }),
+  });
+
+  assert.equal(saved.status, 201);
+  assert.equal(saved.body.status, ITEM_STATUSES.CONFIRMED);
+  assert.equal(saved.body.sourceType, SOURCE_TYPES.SCREENSHOT);
+  assert.equal(saved.body.clarificationStatus, CLARIFICATION_STATUS.READY);
+  assert.deepEqual(saved.body.missingFields, []);
+
+  const items = await json(app, '/api/wishlist/items', { method: 'GET' });
+  assert.equal(items.status, 200);
+  assert.equal(items.body.length, 1);
+  assert.equal(items.body[0].sourceType, SOURCE_TYPES.SCREENSHOT);
+});
+
+test('save rejects unresolved clarification unless explicitly saved as a draft', async () => {
+  const app = await createTestApp();
+  const unresolved = await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+    }),
+  });
+
+  assert.equal(unresolved.status, 422);
+  assert.equal(unresolved.body.clarificationStatus, CLARIFICATION_STATUS.NEEDS_USER_INPUT);
+  assert.deepEqual(
+    unresolved.body.missingFields.map((entry) => entry.field),
+    ['size', 'color', 'exact_variant'],
+  );
+
+  const draft = await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+      saveAsDraft: true,
+    }),
+  });
+
+  assert.equal(draft.status, 201);
+  assert.equal(draft.body.status, ITEM_STATUSES.DRAFT);
+});
+
+test('saved items retain an explicit x402 payment target url', async () => {
+  const app = await createTestApp();
+  const saved = await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+      size: '34',
+      color: 'Blue',
+      confirmAnswers: true,
+      maxPrice: 90,
+      fundingGoal: 88,
+      paymentRail: 'x402',
+      paymentTargetUrl: 'https://pay.example.com/x402/blue-jeans',
+    }),
+  });
+
+  assert.equal(saved.status, 201);
+  assert.equal(saved.body.paymentTargetUrl, 'https://pay.example.com/x402/blue-jeans');
+
+  const items = await json(app, '/api/wishlist/items', { method: 'GET' });
+  assert.equal(items.status, 200);
+  assert.equal(items.body[0].paymentTargetUrl, 'https://pay.example.com/x402/blue-jeans');
+});
+
+test('saved items derive execution mode and require final approval by default', async () => {
+  const app = await createTestApp();
+  const saved = await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+      size: '34',
+      color: 'Blue',
+      confirmAnswers: true,
+      maxPrice: 90,
+      fundingGoal: 88,
+      paymentRail: 'x402',
+      paymentTargetUrl: 'https://pay.example.com/x402/blue-jeans',
+    }),
+  });
+
+  assert.equal(saved.status, 201);
+  assert.equal(saved.body.executionMode, 'x402_direct');
+  assert.equal(saved.body.approval.required, true);
+  assert.equal(saved.body.approval.status, 'pending');
+  assert.equal(saved.body.execution.mode, 'x402_direct');
+  assert.equal(saved.body.execution.provider, 'x402');
+  assert.equal(saved.body.execution.target.ready, true);
+  assert.equal(saved.body.execution.readiness.state, 'wallet_not_ready');
+  assert.equal(saved.body.execution.readiness.blockingReasons.includes('wallet_provisioning_required'), true);
+});
+
+test('saved items expose fallback execution readiness metadata', async () => {
+  const { app, storage } = await createTestContext();
+  await storage.upsertWalletContext('demo-user', {
+    fundingAddress: 'rReadyWallet123',
+    owsWalletId: 'wallet-ready',
+    agentApiKeyId: 'key-ready',
+  });
+
+  const saved = await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+      size: '34',
+      color: 'Blue',
+      confirmAnswers: true,
+      maxPrice: 90,
+      fundingGoal: 88,
+      fundedAmount: 88,
+      fallbackProvider: 'laso',
+      fallbackProductType: 'gift_card',
+      finalApprovalRequired: false,
+    }),
+  });
+
+  assert.equal(saved.status, 201);
+  assert.equal(saved.body.execution.mode, 'gift_card_fallback');
+  assert.equal(saved.body.execution.fallback.provider, 'laso');
+  assert.equal(saved.body.execution.fallback.productType, 'gift_card');
+  assert.equal(saved.body.execution.fallback.ready, true);
+  assert.equal(saved.body.execution.readiness.state, 'ready');
+  assert.equal(saved.body.execution.readiness.canQueueExecution, true);
+});
+
+test('final cart approval endpoint updates approval status and re-queues evaluation', async () => {
+  const { app, storage } = await createTestContext();
+  const saved = await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+      size: '34',
+      color: 'Blue',
+      confirmAnswers: true,
+      maxPrice: 90,
+      fundingGoal: 88,
+      paymentRail: 'x402',
+      paymentTargetUrl: 'https://pay.example.com/x402/blue-jeans',
+    }),
+  });
+
+  const approved = await json(app, `/api/wishlist/items/${saved.body.id}/approve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      status: 'approved',
+      note: 'Proceed with the cart',
+    }),
+  });
+
+  assert.equal(approved.status, 200);
+  assert.equal(approved.body.approval.status, 'approved');
+
+  const snapshot = await storage.getSnapshot();
+  assert.ok(snapshot.agentJobs.some((job) => (
+    job.itemId === saved.body.id
+    && job.jobType === 'evaluate_items'
+    && job.payloadJson?.reason === 'final_cart_approved'
+  )));
+  assert.ok(snapshot.auditLogs.some((log) => (
+    log.itemId === saved.body.id
+    && log.eventType === 'final_cart_approved'
+  )));
+});
+
+test('focus endpoint switches the profile into single item focus mode', async () => {
+  const app = await createTestApp();
+  const saved = await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+      size: '34',
+      color: 'Blue',
+      confirmAnswers: true,
+      maxPrice: 90,
+      fundingGoal: 88,
+    }),
+  });
+
+  const focused = await json(app, `/api/wishlist/items/${saved.body.id}/focus`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ purchaseMode: PURCHASE_MODES.SINGLE_ITEM_FOCUS }),
+  });
+
+  assert.equal(focused.status, 200);
+  assert.equal(focused.body.purchaseMode, PURCHASE_MODES.SINGLE_ITEM_FOCUS);
+  assert.equal(focused.body.focusItemId, saved.body.id);
+});
+
+test('profile update persists public share settings and notification preferences', async () => {
+  const app = await createTestApp();
+  const response = await json(app, '/api/profile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      visibility: 'public',
+      shareSlug: 'demo-share',
+      notificationPreferences: {
+        enabled: true,
+        funding: true,
+        purchase: false,
+        itemStatus: true,
+        surpriseMode: true,
+        revealBehavior: 'manual_reveal',
+        primaryChannel: 'xmtp',
+        xmtpAddress: '0x1234567890abcdef1234567890abcdef12345678',
+        channels: {
+          inApp: true,
+          xmtp: true,
+          sms: false,
+          push: true,
+        },
+      },
+    }),
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.visibility, 'public');
+  assert.equal(response.body.share.shareSlug, 'demo-share');
+  assert.equal(response.body.notificationPreferences.purchase, false);
+  assert.equal(response.body.notificationPreferences.revealBehavior, 'manual_reveal');
+  assert.equal(response.body.notificationPreferences.primaryChannel, 'xmtp');
+  assert.equal(response.body.notificationPreferences.xmtpAddress, '0x1234567890abcdef1234567890abcdef12345678');
+  assert.deepEqual(response.body.notificationPreferences.channels, {
+    inApp: true,
+    xmtp: true,
+    sms: false,
+    push: true,
+  });
+  assert.equal(response.body.notifications.channels.xmtp.enabled, true);
+});
+
+test('profile update maps legacy notification fields into structured notification preferences', async () => {
+  const app = await createTestApp();
+  const response = await json(app, '/api/profile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      notificationsEnabled: true,
+      notificationChannel: 'sms',
+      surpriseModeEnabled: true,
+      phoneNumber: '+15555550123',
+    }),
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.notificationPreferences.enabled, true);
+  assert.equal(response.body.notificationPreferences.primaryChannel, 'sms');
+  assert.equal(response.body.notificationPreferences.channels.sms, true);
+  assert.equal(response.body.notificationPreferences.smsEnabled, true);
+  assert.equal(response.body.notificationPreferences.phoneNumber, '+15555550123');
+  assert.equal(response.body.notificationPreferences.surpriseMode, true);
+});
+
+test('profile update rejects invalid XMTP recipient details', async () => {
+  const app = await createTestApp();
+  const response = await json(app, '/api/profile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      notificationPreferences: {
+        primaryChannel: 'xmtp',
+        channels: {
+          xmtp: true,
+        },
+        xmtpAddress: '0xabc123',
+      },
+    }),
+  });
+
+  assert.equal(response.status, 422);
+  assert.equal(response.body.error, 'Invalid notification preferences');
+  assert.equal(response.body.details[0].field, 'notificationPreferences.xmtpAddress');
+});
+
+test('health and setup endpoints expose the OWS treasury-wallet-policy-agent model', async () => {
+  const { app } = await createTestContext({
+    env: {
+      XMTP_ENABLED: 'true',
+      XMTP_ENV: 'production',
+      XMTP_WALLET_KEY: '0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      XMTP_DB_ENCRYPTION_KEY: '0xabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd',
+    },
+  });
+
+  await json(app, '/api/profile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      notificationPreferences: {
+        primaryChannel: 'xmtp',
+        xmtpInboxId: 'inbox_demo_user_123',
+        channels: {
+          inApp: true,
+          xmtp: true,
+          sms: false,
+          push: false,
+        },
+      },
+    }),
+  });
+
+  const health = await json(app, '/health', { method: 'GET' });
+  assert.equal(health.status, 200);
+  assert.equal(health.body.integrations.treasury.rail, 'RLUSD_XRPL');
+  assert.equal(health.body.integrations.treasury.x402Compatible, false);
+  assert.equal(health.body.integrations.treasury.executionState, 'blocked_unsupported_network');
+  assert.equal(health.body.integrations.notifications.channels.inApp.live, true);
+  assert.equal(health.body.integrations.notifications.channels.xmtp.live, true);
+  assert.equal(health.body.notifications.channels.xmtp.ready, true);
+  assert.equal(health.body.ows.mode, 'mock');
+  assert.equal(health.body.ows.wallet.walletId, 'ows-demo-wallet');
+  assert.equal(health.body.ows.policy.policyDocument.rules[0].type, 'allowed_chains');
+  assert.equal(health.body.ows.runtime.readyForWorker, false);
+
+  const setup = await json(app, '/api/ows/setup', { method: 'GET' });
+  assert.equal(setup.status, 200);
+  assert.equal(setup.body.agentKey.tokenPrefix, 'ows_key_');
+  assert.equal(setup.body.policy.attachesToWalletId, 'ows-demo-wallet');
+  assert.equal(setup.body.agentKey.attachesToPolicyId, 'demo-user-treasury-policy');
+  assert.equal(typeof setup.body.runtime.cliInstalled, 'boolean');
+  assert.equal(setup.body.notifications.channels.xmtp.live, true);
+
+  const notifications = await json(app, '/api/notifications/status', { method: 'GET' });
+  assert.equal(notifications.status, 200);
+  assert.equal(notifications.body.notifications.readyChannels.includes('xmtp'), true);
+});
+
+test('health exposes x402-compatible treasury execution when the user treasury asset is USDC', async () => {
+  const app = await createTestApp();
+  await json(app, '/api/profile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      treasuryAsset: 'USDC',
+    }),
+  });
+
+  const health = await json(app, '/health', { method: 'GET' });
+
+  assert.equal(health.status, 200);
+  assert.equal(health.body.integrations.treasury.rail, 'USDC_BASE');
+  assert.equal(health.body.integrations.treasury.x402Compatible, true);
+  assert.equal(health.body.integrations.treasury.executionState, 'compatible_requires_item_target');
+});
+
+test('integrations status exposes modeled vs configured notification channels', async () => {
+  const app = await createTestApp();
+  const response = await json(app, '/api/integrations/status', { method: 'GET' });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.notifications.channels.inApp.live, true);
+  assert.equal(response.body.notifications.channels.xmtp.enabled, true);
+  assert.equal(response.body.notifications.channels.xmtp.configured, false);
+  assert.equal(response.body.notifications.channels.xmtp.ready, false);
+});
+
+test('ows provisioning creates a per-user treasury wallet context when live provisioning is available', async () => {
+  const tokenDir = await mkdtemp(join(tmpdir(), 'wishlist-agent-ows-test-'));
+  const outputs = new Map([
+    ['--help', { status: 0, stdout: 'ows help', stderr: '' }],
+    ['wallet list', { status: 0, stdout: '', stderr: '' }],
+    ['wallet create --name demo-user-treasury', {
+      status: 0,
+      stdout: [
+        'Wallet created: wallet-demo-user',
+        'Name:           demo-user-treasury',
+        '',
+        '  xrpl:mainnet → rDemoUserTreasury',
+      ].join('\n'),
+      stderr: '',
+    }],
+    ['policy list', { status: 0, stdout: '', stderr: '' }],
+    ['key list', { status: 0, stdout: '', stderr: '' }],
+  ]);
+
+  const owsService = createOwsService({
+    env: {
+      OWS_MODE: 'live',
+      OWS_AGENT_TOKEN_DIR: tokenDir,
+    },
+    runCommand(_cliPath, args) {
+      const command = args.join(' ');
+
+      if (command.startsWith('policy create --file ')) {
+        return {
+          status: 0,
+          stdout: 'Policy registered: demo-user-treasury-policy\nName:              Wishlist Agent Treasury Guardrails\nRules:             1\n',
+          stderr: '',
+        };
+      }
+
+      if (command === 'key create --name demo-user-shopper-agent --wallet demo-user-treasury --policy demo-user-treasury-policy') {
+        return {
+          status: 0,
+          stdout: [
+            'API key created: key-demo-user',
+            'Name:            demo-user-shopper-agent',
+            'Wallets:         wallet-demo-user',
+            'Policies:        demo-user-treasury-policy',
+            '',
+            'ows_key_demo_user_token',
+            'TOKEN (shown once — save it now):',
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+
+      return outputs.get(command) || { status: 1, stdout: '', stderr: `missing fixture for ${command}` };
+    },
+  });
+
+  const { app } = await createTestContext({ owsService });
+  const response = await json(app, '/api/ows/provision', {
+    method: 'POST',
+  });
+
+  assert.equal(response.status, 201);
+  assert.equal(response.body.provisioned, true);
+  assert.equal(response.body.walletContext.owsWalletId, 'wallet-demo-user');
+  assert.equal(response.body.walletContext.fundingAddress, 'rDemoUserTreasury');
+  assert.equal(response.body.walletContext.agentApiKeyId, 'key-demo-user');
+  assert.equal(response.body.ows.runtime.tokenPresent, true);
+
+  const tokenPath = response.body.ows.agentKey.tokenPath;
+  const savedToken = await readFile(tokenPath, 'utf8');
+  assert.equal(savedToken.trim(), 'ows_key_demo_user_token');
+});
+
+test('public wishlist endpoint exposes a safe ordered view only for confirmed items', async () => {
+  const app = await createTestApp();
+  await json(app, '/api/profile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fullName: 'Public Demo',
+      visibility: 'public',
+      shareSlug: 'public-demo',
+      purchaseMode: PURCHASE_MODES.PRIORITY_QUEUE,
+      notificationPreferences: {
+        enabled: true,
+        surpriseMode: true,
+      },
+    }),
+  });
+
+  await json(app, '/api/treasury/reconcile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      amount: 20,
+      txHash: '0xpublicfunding',
+    }),
+  });
+
+  await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+      size: '34',
+      color: 'Blue',
+      confirmAnswers: true,
+      maxPrice: 90,
+      fundingGoal: 88,
+      priority: 2,
+      fundedAmount: 20,
+    }),
+  });
+
+  await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/draft-item',
+      saveAsDraft: true,
+    }),
+  });
+
+  const publicResponse = await json(app, '/api/public/wishlists/public-demo', { method: 'GET' });
+  assert.equal(publicResponse.status, 200);
+  assert.equal(publicResponse.body.profile.fullName, 'Public Demo');
+  assert.equal(publicResponse.body.profile.shareSlug, 'public-demo');
+  assert.equal(publicResponse.body.profile.visibility, 'public');
+  assert.equal(publicResponse.body.profile.purchaseMode, PURCHASE_MODES.PRIORITY_QUEUE);
+  assert.equal(publicResponse.body.profile.notificationsEnabled, true);
+  assert.equal(publicResponse.body.profile.surpriseModeEnabled, true);
+  assert.equal(publicResponse.body.profile.walletContext.fundingAddress, 'treasury-demo-address');
+  assert.equal(publicResponse.body.profile.walletContext.chainId, 'xrpl:mainnet');
+  assert.equal(publicResponse.body.profile.walletContext.lastKnownBalance, undefined);
+  assert.equal(publicResponse.body.treasuryIntegration.executionState, 'blocked_unsupported_network');
+  assert.equal(publicResponse.body.profile.shippingAddress, undefined);
+  assert.equal(publicResponse.body.items.length, 1);
+  assert.equal(publicResponse.body.items[0].amountRemaining, 68);
+  assert.equal(publicResponse.body.items[0].queueRank, 1);
+  assert.equal(publicResponse.body.items[0].execution.mode, 'manual_checkout_required');
+  assert.equal(publicResponse.body.items[0].execution.readiness.state, 'wallet_not_ready');
+  assert.equal(publicResponse.body.items[0].execution.readiness.blockingReasons.includes('wallet_provisioning_required'), true);
+});
+
+test('public funding intent supports treasury-wide gifting', async () => {
+  const app = await createTestApp();
+  await json(app, '/api/profile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      visibility: 'public',
+      shareSlug: 'giftable-treasury',
+    }),
+  });
+
+  const response = await json(app, '/api/public/wishlists/giftable-treasury/funding-intents', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      targetType: 'treasury',
+      amount: 50,
+      giverName: 'Alex',
+      anonymous: false,
+      surpriseMode: true,
+    }),
+  });
+
+  assert.equal(response.status, 201);
+  assert.equal(response.body.targetType, 'treasury');
+  assert.equal(response.body.provider, 'crypto');
+  assert.equal(response.body.depositInstructions.provider, 'crypto');
+  assert.equal(response.body.notifications.surpriseMode, true);
+});
+
+test('session bootstrap creates a dedicated user session outside the demo identity', async () => {
+  const app = await createTestApp();
+
+  const response = await json(app, '/api/session/bootstrap', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'alex@example.com',
+      fullName: 'Alex Example',
+      purchaseMode: PURCHASE_MODES.SINGLE_ITEM_FOCUS,
+      provisionWallet: false,
+    }),
+  });
+
+  assert.equal(response.status, 201);
+  assert.notEqual(response.body.userId, 'demo-user');
+  assert.match(response.body.userId, /^alex/);
+  assert.match(response.body.requestHeaders.authorization, /^Bearer\s+/);
+  assert.equal(response.body.session.userId, response.body.userId);
+  assert.equal(response.body.profile.fullName, 'Alex Example');
+  assert.equal(response.body.profile.purchaseMode, PURCHASE_MODES.SINGLE_ITEM_FOCUS);
+  assert.equal(response.body.walletProvisioned, false);
+
+  const session = await json(app, '/api/session', {
+    method: 'GET',
+    headers: { authorization: `Bearer ${response.body.session.token}` },
+  });
+
+  assert.equal(session.status, 200);
+  assert.equal(session.body.userId, response.body.userId);
+  assert.equal(session.body.profile.email, 'alex@example.com');
+});
+
+test('production mode requires a valid session token for private API routes', async () => {
+  const app = await createTestApp({
+    env: {
+      NODE_ENV: 'production',
+    },
+  });
+
+  const unauthenticated = await json(app, '/api/profile', {
+    method: 'GET',
+  });
+
+  assert.equal(unauthenticated.status, 401);
+  assert.equal(unauthenticated.body.reason, 'missing_or_invalid_session');
+
+  const bootstrap = await json(app, '/api/session/bootstrap', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'prod@example.com',
+      provisionWallet: false,
+    }),
+  });
+
+  assert.equal(bootstrap.status, 201);
+  assert.ok(bootstrap.body.session?.token);
+
+  const authenticated = await json(app, '/api/profile', {
+    method: 'GET',
+    headers: {
+      authorization: `Bearer ${bootstrap.body.session.token}`,
+    },
+  });
+
+  assert.equal(authenticated.status, 200);
+  assert.equal(authenticated.body.email, 'prod@example.com');
+});
+
+test('public funding intent rejects disabled fiat onramp providers', async () => {
+  const app = await createTestApp();
+  await json(app, '/api/profile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      visibility: 'public',
+      shareSlug: 'crypto-only',
+    }),
+  });
+
+  const response = await json(app, '/api/public/wishlists/crypto-only/funding-intents', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      targetType: 'treasury',
+      amount: 25,
+      provider: 'moonpay',
+    }),
+  });
+
+  assert.equal(response.status, 422);
+  assert.equal(response.body.error, 'Only direct crypto funding is supported in this build');
+});
+
+test('treasury deposit instructions expose the direct crypto funding path', async () => {
+  const { app, storage } = await createTestContext();
+  await storage.upsertWalletContext('demo-user', {
+    fundingAddress: 'rTreasury123',
+    treasuryAsset: 'RLUSD',
+    chainId: 'xrpl:mainnet',
+  });
+
+  const response = await json(app, '/api/treasury/deposit-instructions', { method: 'GET' });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.preferredPath, 'crypto');
+  assert.equal(response.body.wallet.destinationWallet, 'rTreasury123');
+  assert.equal(response.body.depositInstructions.ready, true);
+  assert.equal(response.body.depositInstructions.destinationWallet, 'rTreasury123');
+});
+
+test('treasury fund endpoint returns direct crypto deposit instructions and strategy metadata', async () => {
+  const { app, storage } = await createTestContext();
+  await storage.upsertWalletContext('demo-user', {
+    fundingAddress: 'rTreasury456',
+    treasuryAsset: 'RLUSD',
+    chainId: 'xrpl:mainnet',
+  });
+
+  const response = await json(app, '/api/treasury/fund', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      amount: 75,
+    }),
+  });
+
+  assert.equal(response.status, 201);
+  assert.equal(response.body.fundingStrategy, 'crypto_first');
+  assert.equal(response.body.provider, 'crypto');
+  assert.equal(response.body.depositInstructions.ready, true);
+  assert.equal(response.body.depositInstructions.destinationWallet, 'rTreasury456');
+});
+
+test('treasury reconcile finalizes a public item gift into funding events and item reserves', async () => {
+  const { app, storage } = await createTestContext();
+  await json(app, '/api/profile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      visibility: 'public',
+      shareSlug: 'reconcile-item',
+    }),
+  });
+
+  const saved = await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+      size: '34',
+      color: 'Blue',
+      confirmAnswers: true,
+      maxPrice: 90,
+      fundingGoal: 88,
+    }),
+  });
+
+  const fundingIntent = await json(app, '/api/public/wishlists/reconcile-item/funding-intents', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      targetType: 'item',
+      itemId: saved.body.id,
+      amount: 30,
+    }),
+  });
+
+  const reconciled = await json(app, '/api/treasury/reconcile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fundingIntentId: fundingIntent.body.id,
+      amount: 30,
+      txHash: '0xgifted',
+    }),
+  });
+
+  assert.equal(reconciled.status, 201);
+  assert.equal(reconciled.body.reconciled, true);
+  assert.equal(reconciled.body.fundingEvent.type, 'item_gift');
+  assert.equal(reconciled.body.item.id, saved.body.id);
+  assert.equal(reconciled.body.item.fundedAmount, 30);
+
+  const walletContext = await storage.getWalletContext('demo-user');
+  assert.equal(walletContext.lastKnownBalance, 30);
+  assert.equal(walletContext.availableBalance, 30);
+
+  const fundingEvents = await storage.listFundingEvents('demo-user');
+  assert.equal(fundingEvents.length, 1);
+  assert.equal(fundingEvents[0].type, 'item_gift');
+});
+
+test('treasury reconcile rejects unresolved deposits instead of crediting the default user', async () => {
+  const app = await createTestApp();
+
+  const reconciled = await json(app, '/api/treasury/reconcile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      amount: 12,
+      txHash: '0xunresolved',
+    }),
+  });
+
+  assert.equal(reconciled.status, 400);
+  assert.equal(reconciled.body.reason, 'missing_user_resolution');
+});
+
+test('allium webhook reconciles a treasury deposit into funding events', async () => {
+  const { app, storage } = await createTestContext();
+  const bootstrapped = await json(app, '/api/session/bootstrap', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      userId: 'allium-user',
+      fullName: 'Allium User',
+      provisionWallet: false,
+    }),
+  });
+
+  await storage.upsertWalletContext(bootstrapped.body.userId, {
+    fundingAddress: 'rAlliumWallet123',
+    treasuryAsset: 'RLUSD',
+    chainId: 'xrpl:mainnet',
+  });
+
+  const webhook = await json(app, '/api/integrations/allium/webhook', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      type: 'deposit.detected',
+      data: {
+        userId: bootstrapped.body.userId,
+        amount: 42,
+        txHash: 'allium_tx_123',
+        metadata: {
+          source: 'allium-test',
+        },
+      },
+    }),
+  });
+
+  assert.equal(webhook.status, 201);
+  assert.equal(webhook.body.accepted, true);
+  assert.equal(webhook.body.handled, true);
+  assert.equal(webhook.body.reconciled, true);
+  assert.equal(webhook.body.fundingEvent.provider, 'allium');
+  assert.equal(webhook.body.fundingEvent.amount, 42);
+
+  const walletContext = await storage.getWalletContext(bootstrapped.body.userId);
+  assert.equal(walletContext.lastKnownBalance, 42);
+  assert.equal(walletContext.availableBalance, 42);
+
+  const fundingEvents = await storage.listFundingEvents(bootstrapped.body.userId);
+  assert.equal(fundingEvents.length, 1);
+  assert.equal(fundingEvents[0].provider, 'allium');
+  assert.equal(fundingEvents[0].type, 'crypto_deposit');
+});
+
+test('allium webhook rejects unsigned requests when insecure fallback is not allowed', async () => {
+  const app = await createTestApp({
+    env: {
+      ALLIUM_ALLOW_INSECURE_WEBHOOKS: 'false',
+    },
+  });
+
+  const webhook = await json(app, '/api/integrations/allium/webhook', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      type: 'deposit.detected',
+      data: {
+        amount: 9,
+        txHash: 'allium_tx_unsigned',
+        userId: 'demo-user',
+      },
+    }),
+  });
+
+  assert.equal(webhook.status, 412);
+  assert.equal(webhook.body.reason, 'missing_webhook_secret_configuration');
+});
+
+test('allium webhook can resolve the user by funding address when user id is absent', async () => {
+  const { app, storage } = await createTestContext();
+  const bootstrapped = await json(app, '/api/session/bootstrap', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      userId: 'allium-by-address',
+      provisionWallet: false,
+    }),
+  });
+
+  await storage.upsertWalletContext(bootstrapped.body.userId, {
+    fundingAddress: 'rAlliumByAddress123',
+    treasuryAsset: 'RLUSD',
+    chainId: 'xrpl:mainnet',
+  });
+
+  const webhook = await json(app, '/api/integrations/allium/webhook', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      type: 'deposit.detected',
+      data: {
+        amount: 15,
+        txHash: 'allium_tx_456',
+        fundingAddress: 'rAlliumByAddress123',
+      },
+    }),
+  });
+
+  assert.equal(webhook.status, 201);
+  assert.equal(webhook.body.reconciled, true);
+  assert.equal(webhook.body.fundingEvent.amount, 15);
+
+  const walletContext = await storage.getWalletContext(bootstrapped.body.userId);
+  assert.equal(walletContext.lastKnownBalance, 15);
+});
+
+test('allium webhook rejects unresolved events instead of crediting the default user', async () => {
+  const app = await createTestApp();
+
+  const webhook = await json(app, '/api/integrations/allium/webhook', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      type: 'deposit.detected',
+      data: {
+        amount: 9,
+        txHash: 'allium_tx_unresolved',
+      },
+    }),
+  });
+
+  assert.equal(webhook.status, 400);
+  assert.equal(webhook.body.reason, 'missing_user_resolution');
+});
+
+test('public funding intent supports gifting a specific confirmed item', async () => {
+  const app = await createTestApp();
+  await json(app, '/api/profile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      visibility: 'public',
+      shareSlug: 'giftable-item',
+    }),
+  });
+
+  const saved = await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+      size: '34',
+      color: 'Blue',
+      confirmAnswers: true,
+      maxPrice: 90,
+      fundingGoal: 88,
+    }),
+  });
+
+  const response = await json(app, '/api/public/wishlists/giftable-item/funding-intents', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      targetType: 'item',
+      itemId: saved.body.id,
+      amount: 30,
+      giverMessage: 'Happy birthday',
+    }),
+  });
+
+  assert.equal(response.status, 201);
+  assert.equal(response.body.targetType, 'item');
+  assert.equal(response.body.itemId, saved.body.id);
+  assert.equal(response.body.amount, 30);
+});
+
+test('source monitoring endpoint updates availability and price for link-sourced items', async () => {
+  const app = await createTestApp();
+  const saved = await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+      size: '34',
+      color: 'Blue',
+      confirmAnswers: true,
+      maxPrice: 90,
+      fundingGoal: 88,
+    }),
+  });
+
+  const monitored = await json(app, `/api/wishlist/items/${saved.body.id}/monitoring`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      availabilityStatus: 'out_of_stock',
+      currentPrice: 79,
+      lastCheckedAt: '2026-04-03T22:30:00.000Z',
+    }),
+  });
+
+  assert.equal(monitored.status, 200);
+  assert.equal(monitored.body.monitoring.availabilityStatus, 'out_of_stock');
+  assert.equal(monitored.body.monitoring.lastCheckedPrice, 79);
+  assert.equal(monitored.body.evaluation.reasons.includes('source_unavailable'), true);
+  assert.equal(monitored.body.execution.readiness.blockingReasons.includes('source_unavailable'), true);
+});
+
+test('item execution endpoint returns actionable execution state', async () => {
+  const app = await createTestApp();
+  const saved = await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+      size: '34',
+      color: 'Blue',
+      confirmAnswers: true,
+      maxPrice: 90,
+      fundingGoal: 88,
+      paymentRail: 'x402',
+      paymentTargetUrl: 'https://pay.example.com/x402/blue-jeans',
+    }),
+  });
+
+  const response = await json(app, `/api/wishlist/items/${saved.body.id}/execution`, {
+    method: 'GET',
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.itemId, saved.body.id);
+  assert.equal(response.body.execution.mode, 'x402_direct');
+  assert.equal(response.body.execution.readiness.nextAction, 'provision_wallet');
+  assert.equal(response.body.approval.status, 'pending');
+});
+
+test('execute endpoint queues an attempt_purchase job when the item is ready', async () => {
+  const { app, storage } = await createTestContext();
+  await storage.upsertWalletContext('demo-user', {
+    fundingAddress: 'rReadyWallet456',
+    owsWalletId: 'wallet-ready-456',
+    agentApiKeyId: 'key-ready-456',
+  });
+
+  const saved = await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+      size: '34',
+      color: 'Blue',
+      confirmAnswers: true,
+      maxPrice: 90,
+      fundingGoal: 88,
+      fundedAmount: 88,
+      paymentRail: 'x402',
+      paymentTargetUrl: 'https://pay.example.com/x402/blue-jeans',
+      finalApprovalRequired: false,
+    }),
+  });
+
+  const queued = await json(app, `/api/wishlist/items/${saved.body.id}/execute`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+  assert.equal(queued.status, 202);
+  assert.equal(queued.body.queued, true);
+  assert.equal(queued.body.execution.readiness.canQueueExecution, true);
+
+  const snapshot = await storage.getSnapshot();
+  assert.ok(snapshot.agentJobs.some((job) => (
+    job.itemId === saved.body.id
+    && job.jobType === 'attempt_purchase'
+    && job.payloadJson?.reason === 'manual_execute_request'
+  )));
+  assert.ok(snapshot.auditLogs.some((log) => (
+    log.itemId === saved.body.id
+    && log.eventType === 'execution_requested'
+  )));
+});
+
+test('execute endpoint rejects items that are not yet ready', async () => {
+  const app = await createTestApp();
+  const saved = await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+      size: '34',
+      color: 'Blue',
+      confirmAnswers: true,
+      maxPrice: 90,
+      fundingGoal: 88,
+      paymentRail: 'x402',
+      paymentTargetUrl: 'https://pay.example.com/x402/blue-jeans',
+    }),
+  });
+
+  const response = await json(app, `/api/wishlist/items/${saved.body.id}/execute`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+  assert.equal(response.status, 409);
+  assert.equal(response.body.execution.readiness.canQueueExecution, false);
+  assert.equal(response.body.execution.readiness.state, 'wallet_not_ready');
+});

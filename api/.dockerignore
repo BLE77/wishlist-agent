@@ -1,0 +1,8 @@
+*
+!package.json
+!package-lock.json
+!src/**
+!supabase/**
+!scripts/apply-schema.js
+!Dockerfile
+!nixpacks.toml

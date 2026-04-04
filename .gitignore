@@ -1,0 +1,10 @@
+web/node_modules/
+web/dist/
+api/node_modules/
+api/.env
+worker/node_modules/
+api/.data/
+ops/watchdog-daemon.log
+ops/watchdog-latest.txt
+ops/watchdog-loop.pid
+ops/watchdog.log

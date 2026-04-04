@@ -1,0 +1,82 @@
+2026-04-03 22:00 EDT
+- Orchestrator created background team for Wishlist Agent.
+- Goal: implement Supabase persistence, import preview/confirm flow, shared worker + per-user logical shopper agent model, purchase modes (`single_item_focus`, `priority_queue`), and groundwork for MoonPay/OWS/x402 integration.
+- Ownership:
+  - Agent A: `api/**` backend persistence, routes, schemas, tests.
+  - Agent B: `web/**` frontend UX for preview/confirm, treasury strategy controls, queue display.
+  - Agent C: `worker/**` and `docs/**` worker loop, wallet/job architecture, deployment notes.
+- Constraint: no agent should revert unrelated changes or edit another agent's owned paths.
+- Running agents:
+  - Agent A `Leibniz` id `019d5581-eea2-7d40-8c29-e62497c94a8c`
+  - Agent B `Copernicus` id `019d5581-ef39-7320-935f-0dbd6eb2375e`
+  - Agent C `Carver` id `019d5581-efb5-7fc3-b2d9-66a01770409f`
+- Orchestrator rule:
+  - treat newly surfaced product ideas as active implementation candidates by default
+  - if an idea cannot be fully shipped immediately, scaffold toward it and document the gap instead of ignoring it
+- New active direction added:
+  - public shareable wishlist pages
+  - gift funding into treasury or specific items
+  - low-friction MoonPay onramp for gifters
+  - notification preferences and surprise mode
+- Scope clarification:
+  - Phase 1 focus is links-first intake and monitoring the original source link for availability / stock / price changes
+  - Phase 2 includes screenshot intake and cross-site price / sale discovery for the same confirmed item
+
+2026-04-03 22:45 EDT
+- Product direction pivot recorded:
+  - active Phase 1 funding path is direct crypto funding into the treasury wallet
+  - public gifting should work through crypto treasury funding first
+  - MoonPay remains the intended onboarding / onramp path for launch, but is not allowed to block the hackathon build
+- New implementation push should update backend, frontend, and worker/docs to reflect:
+  - crypto-first treasury funding UX and APIs
+  - explicit launch-note copy about intended MoonPay onboarding
+  - optional MoonPay integration kept as a non-blocking path
+
+2026-04-03 22:55 EDT
+- Orchestrator launched follow-on implementation team for the crypto-first funding push.
+- Goal:
+  - finish direct crypto treasury funding as the active Phase 1 path
+  - keep MoonPay explicitly framed as intended launch onboarding
+  - continue hardening worker/runtime and deployment wiring
+- Ownership:
+  - Agent D: `api/**` only for crypto funding productization, deposit exposure, reconciliation scaffolding, and tests.
+  - Agent E: `web/**` only for crypto-first funding UX, mobile/public gifting flow, and clearer owner/public copy.
+  - Agent F: `worker/**` only for funding-event handling, selection/runtime behavior, and purchase loop hardening.
+  - Agent G: `docs/**`, `ops/**`, and deployment helpers only for Railway/OWS/MoonPay live setup notes and non-blocking launch plan.
+- Constraints:
+  - no agent should revert unrelated edits
+  - no agent should edit outside its owned paths
+  - MoonPay remains secondary/non-blocking in Phase 1
+
+2026-04-03 19:40 EDT
+- Railway-only deployment is live.
+- Frontend URL: `https://frontend-production-9b23.up.railway.app`
+- API URL: `https://api-production-bd10.up.railway.app`
+- Watchdog loop is active for unattended checks every 15 minutes.
+- Watchdog files:
+  - latest status: `/Users/bless/wishlist-agent/ops/watchdog-latest.txt`
+  - full log: `/Users/bless/wishlist-agent/ops/watchdog.log`
+  - daemon log: `/Users/bless/wishlist-agent/ops/watchdog-daemon.log`
+  - loop pid file: `/Users/bless/wishlist-agent/ops/watchdog-loop.pid`
+- Detached watchdog process verified with parent PID `1`; current loop PID should be read from the pid file, not assumed from shell output.
+- Relaunched background team:
+  - Agent A `Mendel` id `019d55b7-a091-7813-adc4-36559a2fa9e1` owns `worker/**` for Postgres-backed job processing.
+  - Agent B `Singer` id `019d55b7-a12b-7651-b8c3-ea7079b577d9` owns OWS scaffolding in `api/**` and `docs/**`.
+  - Agent C `Euler` id `019d55b7-a1ca-7992-9326-b218ed9ed524` owns `web/**` for public sharing, gifting, and notification UX.
+
+2026-04-03 23:58 EDT
+- Orchestrator launched the current full-build team and updated direction:
+  - remove MoonPay from the active Phase 1 product surface
+  - keep the product crypto-first until a real onramp is live
+  - continue building toward true per-user treasury wallets, worker execution, and public gifting
+- Running agents and ownership:
+  - `Ramanujan` id `019d56a4-2c6d-76a2-befb-1676d1c1dd43` owns API core data/OWS internals in `api/src/lib/storage/**`, schema files, and `api/src/lib/ows.js`
+  - `Boyle` id `019d56a4-2d3e-7370-bd73-6520216a46f7` owns API route layer and API tests in `api/src/app.js`, `api/src/lib/moonpay.js`, and `api/test/api.test.js`
+  - `Sagan` id `019d567d-3169-7892-bfbb-e953e5e1020a` owns API runtime/deployment files including `api/src/index.js`, `api/Dockerfile`, `api/.dockerignore`, and package/runtime config
+  - `Huygens` id `019d567d-3225-7b53-8cef-3daf22f3b1cc` owns `web/**`
+  - `Ampere` id `019d567d-3387-7272-8d4f-5a4df9293c37` owns `worker/**`
+  - `Hegel` id `019d567d-815c-78b1-9469-358da842c3dc` owns `docs/**`, `ops/**`, `scripts/**`, and deployment-only guidance
+- Constraints:
+  - no worker should revert unrelated edits
+  - no worker should edit outside its owned paths
+  - the orchestrator keeps the integration thread and live deployment verification
