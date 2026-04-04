@@ -306,6 +306,8 @@ test('saved items expose fallback execution readiness metadata', async () => {
     fundingAddress: 'rReadyWallet123',
     owsWalletId: 'wallet-ready',
     agentApiKeyId: 'key-ready',
+    chainId: 'base:mainnet',
+    treasuryAsset: 'USDC',
   });
 
   const saved = await json(app, '/api/wishlist/items', {
@@ -1249,6 +1251,52 @@ test('item execution endpoint includes the latest purchase attempt summary', asy
   assert.equal(response.body.latestPurchaseAttempt.errorCode, 'provider_http_402');
 });
 
+test('item execution endpoint blocks unsupported XRPL spend paths even when the item is otherwise ready', async () => {
+  const { app, storage } = await createTestContext();
+  await storage.upsertWalletContext('demo-user', {
+    owsWalletId: 'wallet-xrpl-live',
+    agentApiKeyId: 'ows_key_xrpl_live',
+    fundingAddress: 'rXrplReadyFundingAddress',
+    chainId: 'xrpl:mainnet',
+    treasuryAsset: 'RLUSD',
+    availableBalance: 25,
+    lastKnownBalance: 25,
+  });
+
+  const saved = await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.SCREENSHOT,
+      sourceAssetUrl: 'data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=',
+      normalizedTitle: 'Nintendo Gift Card',
+      merchant: 'laso.finance',
+      currentPrice: 25,
+      maxPrice: 25,
+      fundingGoal: 25,
+      fundedAmount: 25,
+      productType: 'digital',
+      confirmAnswers: true,
+      executionMode: 'gift_card_fallback',
+      fallbackProvider: 'laso',
+      fallbackProductType: 'gift_card',
+      fallbackSearchQuery: 'nintendo',
+      finalApprovalRequired: false,
+      paymentRail: 'mpp',
+    }),
+  });
+
+  const response = await json(app, `/api/wishlist/items/${saved.body.id}/execution`, {
+    method: 'GET',
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.execution.readiness.state, 'blocked_unsupported_network');
+  assert.equal(response.body.execution.readiness.canQueueExecution, false);
+  assert.equal(response.body.execution.readiness.nextAction, 'move_treasury_to_supported_network');
+  assert.equal(response.body.execution.readiness.blockingReasons.includes('unsupported_network'), true);
+});
+
 test('wishlist items list includes the latest purchase attempt summary for each item', async () => {
   const { app, storage } = await createTestContext();
   const saved = await json(app, '/api/wishlist/items', {
@@ -1296,6 +1344,8 @@ test('execute endpoint queues an attempt_purchase job when the item is ready', a
     fundingAddress: 'rReadyWallet456',
     owsWalletId: 'wallet-ready-456',
     agentApiKeyId: 'key-ready-456',
+    chainId: 'base:mainnet',
+    treasuryAsset: 'USDC',
   });
 
   const saved = await json(app, '/api/wishlist/items', {
@@ -1351,6 +1401,8 @@ test('execute endpoint reuses an existing in-flight attempt_purchase job for the
     fundingAddress: 'rReadyWallet789',
     owsWalletId: 'wallet-ready-789',
     agentApiKeyId: 'key-ready-789',
+    chainId: 'base:mainnet',
+    treasuryAsset: 'USDC',
   });
 
   const saved = await json(app, '/api/wishlist/items', {

@@ -385,11 +385,16 @@ function isX402CompatibleTreasuryChain(treasuryAsset = 'RLUSD') {
   return String(treasuryAsset || '').trim().toUpperCase() === 'USDC';
 }
 
+function isX402CompatibleChainId(chainId = '') {
+  const normalized = String(chainId || '').trim().toLowerCase();
+  return normalized === 'eip155:8453' || normalized === 'base:mainnet';
+}
+
 function buildTreasuryIntegration({ profile = {}, walletContext = {} } = {}) {
   const chainId = String(walletContext?.chainId || '').trim().toLowerCase();
   const hasSpendContext = Boolean(walletContext?.fundingAddress && walletContext?.owsWalletId && walletContext?.agentApiKeyId);
   const x402Compatible = chainId
-    ? chainId === 'eip155:8453' || chainId === 'base:mainnet'
+    ? isX402CompatibleChainId(chainId)
     : isX402CompatibleTreasuryChain(profile.treasuryAsset || 'RLUSD');
 
   return {
@@ -458,6 +463,9 @@ function buildExecutionSummary({ item, walletContext = {} }) {
     reasons: ['evaluation_unavailable'],
   };
   const spendContextReady = hasRealSpendContext(walletContext);
+  const x402CompatibleNetwork = walletContext?.chainId
+    ? isX402CompatibleChainId(walletContext.chainId)
+    : isX402CompatibleTreasuryChain(item.treasuryAsset || walletContext.treasuryAsset || 'RLUSD');
   const directProvider = item.paymentRail === 'mpp' ? 'mpp' : 'x402';
   const directReady = Boolean(item.executionMode === EXECUTION_MODES.X402_DIRECT && item.paymentTargetUrl);
   const fallbackAvailable = Boolean(item.fallbackProvider);
@@ -465,11 +473,15 @@ function buildExecutionSummary({ item, walletContext = {} }) {
     EXECUTION_MODES.GIFT_CARD_FALLBACK,
     EXECUTION_MODES.PREPAID_CARD_FALLBACK,
   ].includes(item.executionMode);
+  const requiresX402CompatibleNetwork = item.executionMode !== EXECUTION_MODES.MANUAL_CHECKOUT_REQUIRED;
   const blockingReasons = [];
 
   if (!spendContextReady) blockingReasons.push('wallet_provisioning_required');
   if (!evaluation.approved) blockingReasons.push(...(evaluation.reasons || []));
   if (approval.required && !approval.approved) blockingReasons.push('final_approval_required');
+  if (requiresX402CompatibleNetwork && !x402CompatibleNetwork) {
+    blockingReasons.push('unsupported_network');
+  }
   if (item.executionMode === EXECUTION_MODES.X402_DIRECT && !item.paymentTargetUrl) {
     blockingReasons.push('payment_target_missing');
   }
@@ -480,6 +492,7 @@ function buildExecutionSummary({ item, walletContext = {} }) {
   const canQueueExecution = spendContextReady
     && evaluation.approved
     && approval.approved
+    && (!requiresX402CompatibleNetwork || x402CompatibleNetwork)
     && (directReady || fallbackReady);
 
   let state = 'ready';
@@ -494,6 +507,9 @@ function buildExecutionSummary({ item, walletContext = {} }) {
   } else if (approval.required && !approval.approved) {
     state = 'awaiting_final_approval';
     nextAction = 'approve_final_cart';
+  } else if (requiresX402CompatibleNetwork && !x402CompatibleNetwork) {
+    state = 'blocked_unsupported_network';
+    nextAction = 'move_treasury_to_supported_network';
   } else if (item.executionMode === EXECUTION_MODES.X402_DIRECT && !item.paymentTargetUrl) {
     state = 'missing_payment_target';
     nextAction = 'add_payment_target';

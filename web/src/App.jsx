@@ -373,6 +373,13 @@ function getExecutionStateCopy(item = {}) {
     };
   }
 
+  if (state === 'blocked_unsupported_network') {
+    return {
+      label: 'Unsupported spend network',
+      detail: 'This item needs a supported execution network such as Base/USDC before the worker can use x402 or the Laso fallback path.',
+    };
+  }
+
   return {
     label: 'Execution pending',
     detail: 'The backend is still deciding whether this item can move forward automatically.',

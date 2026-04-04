@@ -160,10 +160,11 @@ print('smoke_approve_status', approve.status);
 const execute = await request(`/api/wishlist/items/${itemId}/execute`, {
   method: 'POST',
 }, token);
-if (![200, 202].includes(execute.status)) {
+if (![200, 202, 409].includes(execute.status)) {
   throw new Error(`execute_failed:${execute.status}`);
 }
 print('smoke_execute_status', execute.status);
+print('smoke_execute_error', execute.body?.error || 'none');
 
 let execution = null;
 for (let attemptIndex = 0; attemptIndex < 10; attemptIndex += 1) {
@@ -176,6 +177,9 @@ for (let attemptIndex = 0; attemptIndex < 10; attemptIndex += 1) {
   }
 
   const latestAttemptState = execution.body?.latestPurchaseAttempt?.state || null;
+  if (execute.status === 409) {
+    break;
+  }
   if (latestAttemptState && latestAttemptState !== 'queued') {
     break;
   }
