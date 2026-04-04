@@ -134,6 +134,16 @@ test('confirm/save accepts explicit answers and stores an active screenshot-sour
   assert.equal(saved.body.sourceType, SOURCE_TYPES.SCREENSHOT);
   assert.equal(saved.body.clarificationStatus, CLARIFICATION_STATUS.READY);
   assert.deepEqual(saved.body.missingFields, []);
+  assert.equal(saved.body.confidenceScore, 0.85);
+
+  const funded = await json(app, `/api/wishlist/items/${saved.body.id}/fund`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ amount: 125 }),
+  });
+
+  assert.equal(funded.status, 200);
+  assert.ok(!funded.body.evaluation.reasons.includes('confidence_too_low'));
 
   const items = await json(app, '/api/wishlist/items', { method: 'GET' });
   assert.equal(items.status, 200);

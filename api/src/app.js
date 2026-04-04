@@ -910,6 +910,12 @@ function resolveConfirmedPreview(body, profile) {
   const preview = body.preview || body.draft || {};
 
   if (sourceType === SOURCE_TYPES.SCREENSHOT) {
+    const explicitConfidence = typeof body.confidenceScore === 'number' ? body.confidenceScore : null;
+    const previewConfidence = typeof preview.confidenceScore === 'number' ? preview.confidenceScore : null;
+    const confirmedConfidence = body.confirmAnswers || body.answers
+      ? Math.max(explicitConfidence ?? previewConfidence ?? 0, 0.85)
+      : (explicitConfidence ?? previewConfidence ?? 0);
+
     return hydrateWishlistPreview({
       sourceUrl: body.sourceUrl || preview.sourceUrl || '',
       preview: {
@@ -917,7 +923,7 @@ function resolveConfirmedPreview(body, profile) {
         imageUrl: body.sourceAssetUrl || body.imageUrl || preview.imageUrl || preview.sourceAssetUrl,
         currency: body.currency || preview.currency || 'USD',
         productType: body.productType || preview.productType || 'physical',
-        confidenceScore: typeof preview.confidenceScore === 'number' ? preview.confidenceScore : 0,
+        confidenceScore: confirmedConfidence,
         currentPrice: body.currentPrice ?? preview.currentPrice,
         targetPrice: body.targetPrice ?? preview.targetPrice,
         merchant: body.merchant || preview.merchant || null,
