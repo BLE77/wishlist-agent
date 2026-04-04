@@ -92,6 +92,26 @@ function normalizeExecutionMode(value) {
     : null;
 }
 
+function normalizeFallbackProvider(value) {
+  const next = String(value ?? '').trim().toLowerCase();
+  if (!next) return null;
+  if (['laso', 'laso_finance', 'laso-finance'].includes(next)) return 'laso';
+  return next;
+}
+
+function normalizeFallbackProductType(value) {
+  const next = String(value ?? '').trim().toLowerCase();
+  if (!next) return null;
+  if (['gift card', 'gift-card', 'giftcard', 'gift_card'].includes(next)) return 'gift_card';
+  if (['prepaid card', 'prepaid-card', 'prepaidcard', 'prepaid_card'].includes(next)) return 'prepaid_card';
+  return next;
+}
+
+function normalizeFallbackCountry(value) {
+  const next = String(value ?? '').trim().toUpperCase();
+  return next ? next.slice(0, 2) : null;
+}
+
 function normalizeFinalApprovalStatus(value) {
   return Object.values(FINAL_APPROVAL_STATUSES).includes(value)
     ? value
@@ -106,11 +126,14 @@ function resolveExecutionMode({ normalized, input = {} }) {
     return EXECUTION_MODES.X402_DIRECT;
   }
 
-  if (input.fallbackProvider === 'laso' && input.fallbackProductType === 'gift_card') {
+  const fallbackProvider = normalizeFallbackProvider(input.fallbackProvider);
+  const fallbackProductType = normalizeFallbackProductType(input.fallbackProductType);
+
+  if (fallbackProvider === 'laso' && fallbackProductType === 'gift_card') {
     return EXECUTION_MODES.GIFT_CARD_FALLBACK;
   }
 
-  if (input.fallbackProvider === 'laso' && input.fallbackProductType === 'prepaid_card') {
+  if (fallbackProvider === 'laso' && fallbackProductType === 'prepaid_card') {
     return EXECUTION_MODES.PREPAID_CARD_FALLBACK;
   }
 
@@ -277,6 +300,10 @@ export function buildWishlistItem({
       : ITEM_STATUSES.CONFIRMED;
   const executionMode = resolveExecutionMode({ normalized, input });
   const approvalState = resolveFinalApprovalState(input);
+  const fallbackProvider = normalizeFallbackProvider(input.fallbackProvider);
+  const fallbackProductType = normalizeFallbackProductType(input.fallbackProductType);
+  const fallbackCountry = normalizeFallbackCountry(input.fallbackCountry)
+    || (fallbackProvider === 'laso' ? 'US' : null);
 
   return {
     id,
@@ -300,8 +327,11 @@ export function buildWishlistItem({
     paymentRail: input.paymentRail || 'x402',
     paymentTargetUrl: input.paymentTargetUrl || normalized.paymentTargetUrl || null,
     executionMode,
-    fallbackProvider: input.fallbackProvider || null,
-    fallbackProductType: input.fallbackProductType || null,
+    fallbackProvider,
+    fallbackProductType,
+    fallbackProductId: input.fallbackProductId || input.fallbackProductCode || null,
+    fallbackSearchQuery: String(input.fallbackSearchQuery ?? '').trim() || null,
+    fallbackCountry,
     x402Required: true,
     mppRequired: input.paymentRail === 'mpp',
     owsWalletId: walletContext.owsWalletId,

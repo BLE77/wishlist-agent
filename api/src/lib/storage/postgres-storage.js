@@ -127,6 +127,9 @@ function toWishlistItemRow(item) {
     execution_mode: item.executionMode,
     fallback_provider: item.fallbackProvider,
     fallback_product_type: item.fallbackProductType,
+    fallback_product_id: item.fallbackProductId,
+    fallback_search_query: item.fallbackSearchQuery,
+    fallback_country: item.fallbackCountry,
     x402_required: item.x402Required,
     mpp_required: item.mppRequired,
     ows_wallet_id: item.owsWalletId,
@@ -174,6 +177,9 @@ function fromWishlistItemRow(row) {
     executionMode: row.execution_mode,
     fallbackProvider: row.fallback_provider,
     fallbackProductType: row.fallback_product_type,
+    fallbackProductId: row.fallback_product_id,
+    fallbackSearchQuery: row.fallback_search_query,
+    fallbackCountry: row.fallback_country,
     x402Required: row.x402_required,
     mppRequired: row.mpp_required,
     owsWalletId: row.ows_wallet_id,
@@ -576,21 +582,23 @@ export class PostgresStorage {
         current_price, target_price, image_url, currency, product_type, confidence_score,
         desired_variant_json, selected_variant_json, funded_amount, reserved_amount, funding_goal,
         max_price, priority, auto_buy_enabled, payment_rail, payment_target_url, execution_mode,
-        fallback_provider, fallback_product_type, x402_required, mpp_required, ows_wallet_id,
-        treasury_asset, monitoring_enabled, availability_status, last_checked_price, last_checked_at,
+        fallback_provider, fallback_product_type, fallback_product_id, fallback_search_query,
+        fallback_country, x402_required, mpp_required, ows_wallet_id, treasury_asset,
+        monitoring_enabled, availability_status, last_checked_price, last_checked_at,
         last_checked_availability, status, final_approval_required, final_approval_status,
         clarification_status, missing_fields_json, created_at, updated_at
       ) values (
         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15::jsonb,$16,$17,$18,
-        $19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40::jsonb,$41,$42
+        $19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41::jsonb,$42,$43
       )`,
       [
         row.id, row.user_id, row.source_type, row.source_url, row.source_asset_url, row.merchant, row.normalized_title,
         row.current_price, row.target_price, row.image_url, row.currency, row.product_type, row.confidence_score,
         JSON.stringify(row.desired_variant_json), JSON.stringify(row.selected_variant_json), row.funded_amount, row.reserved_amount, row.funding_goal,
         row.max_price, row.priority, row.auto_buy_enabled, row.payment_rail, row.payment_target_url, row.execution_mode,
-        row.fallback_provider, row.fallback_product_type, row.x402_required, row.mpp_required, row.ows_wallet_id,
-        row.treasury_asset, row.monitoring_enabled, row.availability_status, row.last_checked_price, row.last_checked_at,
+        row.fallback_provider, row.fallback_product_type, row.fallback_product_id, row.fallback_search_query,
+        row.fallback_country, row.x402_required, row.mpp_required, row.ows_wallet_id, row.treasury_asset,
+        row.monitoring_enabled, row.availability_status, row.last_checked_price, row.last_checked_at,
         row.last_checked_availability, row.status, row.final_approval_required, row.final_approval_status,
         row.clarification_status, JSON.stringify(row.missing_fields_json), row.created_at, row.updated_at,
       ],
@@ -609,13 +617,14 @@ export class PostgresStorage {
         current_price, target_price, image_url, currency, product_type, confidence_score,
         desired_variant_json, selected_variant_json, funded_amount, reserved_amount, funding_goal,
         max_price, priority, auto_buy_enabled, payment_rail, payment_target_url, execution_mode,
-        fallback_provider, fallback_product_type, x402_required, mpp_required, ows_wallet_id,
-        treasury_asset, monitoring_enabled, availability_status, last_checked_price, last_checked_at,
+        fallback_provider, fallback_product_type, fallback_product_id, fallback_search_query,
+        fallback_country, x402_required, mpp_required, ows_wallet_id, treasury_asset,
+        monitoring_enabled, availability_status, last_checked_price, last_checked_at,
         last_checked_availability, status, final_approval_required, final_approval_status,
         clarification_status, missing_fields_json, created_at, updated_at
       ) values (
         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15::jsonb,$16,$17,$18,
-        $19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40::jsonb,$41,$42
+        $19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41::jsonb,$42,$43
       )
       on conflict (id) do update set
         source_type = excluded.source_type,
@@ -642,6 +651,9 @@ export class PostgresStorage {
         execution_mode = excluded.execution_mode,
         fallback_provider = excluded.fallback_provider,
         fallback_product_type = excluded.fallback_product_type,
+        fallback_product_id = excluded.fallback_product_id,
+        fallback_search_query = excluded.fallback_search_query,
+        fallback_country = excluded.fallback_country,
         x402_required = excluded.x402_required,
         mpp_required = excluded.mpp_required,
         ows_wallet_id = excluded.ows_wallet_id,
@@ -663,8 +675,9 @@ export class PostgresStorage {
         row.current_price, row.target_price, row.image_url, row.currency, row.product_type, row.confidence_score,
         JSON.stringify(row.desired_variant_json), JSON.stringify(row.selected_variant_json), row.funded_amount, row.reserved_amount, row.funding_goal,
         row.max_price, row.priority, row.auto_buy_enabled, row.payment_rail, row.payment_target_url, row.execution_mode,
-        row.fallback_provider, row.fallback_product_type, row.x402_required, row.mpp_required, row.ows_wallet_id,
-        row.treasury_asset, row.monitoring_enabled, row.availability_status, row.last_checked_price, row.last_checked_at,
+        row.fallback_provider, row.fallback_product_type, row.fallback_product_id, row.fallback_search_query,
+        row.fallback_country, row.x402_required, row.mpp_required, row.ows_wallet_id, row.treasury_asset,
+        row.monitoring_enabled, row.availability_status, row.last_checked_price, row.last_checked_at,
         row.last_checked_availability, row.status, row.final_approval_required, row.final_approval_status,
         row.clarification_status, JSON.stringify(row.missing_fields_json), row.created_at, row.updated_at,
       ],

@@ -74,6 +74,9 @@ create table if not exists wishlist_items (
   execution_mode text not null default 'manual_checkout_required',
   fallback_provider text,
   fallback_product_type text,
+  fallback_product_id text,
+  fallback_search_query text,
+  fallback_country text,
   x402_required boolean not null default true,
   mpp_required boolean not null default false,
   ows_wallet_id text not null,
@@ -190,3 +193,7 @@ create index if not exists profiles_share_slug_idx
 
 create index if not exists agent_jobs_user_state_run_idx
   on agent_jobs (user_id, state, run_at);
+
+alter table wishlist_items add column if not exists fallback_product_id text;
+alter table wishlist_items add column if not exists fallback_search_query text;
+alter table wishlist_items add column if not exists fallback_country text;

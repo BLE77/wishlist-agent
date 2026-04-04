@@ -107,3 +107,59 @@ test('ows service reports real runtime readiness when cli resources and token pa
   assert.equal(plan.runtime.readyForWorker, true);
   assert.equal(plan.agentKey.tokenPath, '/tmp/ows-agent-tokens/alice-ows-agent-token.txt');
 });
+
+test('live provisioning reuses a generic EVM address for Base treasuries when the CLI does not emit eip155:8453 explicitly', async () => {
+  const outputs = new Map([
+    ['--help', { status: 0, stdout: 'ows help', stderr: '' }],
+    ['wallet list', { status: 0, stdout: '' }],
+    ['wallet create --name alice-treasury', {
+      status: 0,
+      stdout: [
+        'Wallet created: wallet-1',
+        'Name: alice-treasury',
+        'eip155:1 -> 0xabc123',
+      ].join('\n'),
+      stderr: '',
+    }],
+    ['policy list', { status: 0, stdout: 'ID: alice-treasury-policy\nName: Treasury Policy\n' }],
+    ['key list', { status: 0, stdout: 'ID: key-1\nName: alice-shopper-agent\n' }],
+  ]);
+
+  const service = createOwsService({
+    env: {
+      OWS_MODE: 'live',
+      OWS_AGENT_TOKEN_DIR: '/tmp/ows-agent-tokens',
+    },
+    fileExists() {
+      return true;
+    },
+    runCommand(_cliPath, args) {
+      const key = args.join(' ');
+
+      if (key.startsWith('policy create')) {
+        return { status: 0, stdout: 'ID: alice-treasury-policy\n', stderr: '' };
+      }
+
+      if (key.startsWith('key create')) {
+        return { status: 0, stdout: 'API key created: key-1\nows_key_test_token\n', stderr: '' };
+      }
+
+      return outputs.get(key) || { status: 1, stdout: '', stderr: `missing fixture for ${key}` };
+    },
+  });
+
+  const result = await service.provisionWalletContext({
+    profile: { userId: 'alice' },
+    walletContext: {
+      userId: 'alice',
+      owsWalletId: 'ows-wallet-alice',
+      owsPolicyId: 'alice-treasury-policy',
+      agentApiKeyId: 'ows_key_alice',
+      fundingAddress: null,
+      chainId: 'eip155:8453',
+      treasuryAsset: 'USDC',
+    },
+  });
+
+  assert.equal(result.walletContext.fundingAddress, '0xabc123');
+});

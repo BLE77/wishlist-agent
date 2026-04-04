@@ -53,7 +53,7 @@ function parseCliBlocks(stdout = '') {
       continue;
     }
 
-    const addressMatch = trimmed.match(/^\s*([a-z0-9:.-]+)(?:\s+\([^)]+\))?\s+→\s+(.+)$/i);
+    const addressMatch = trimmed.match(/^\s*([a-z0-9:.-]+)(?:\s+\([^)]+\))?\s+(?:→|->)\s+(.+)$/i);
     if (addressMatch) {
       current.addresses[addressMatch[1]] = addressMatch[2].trim();
     }
@@ -69,7 +69,7 @@ function parseWalletCreateOutput(stdout = '') {
   const addresses = {};
 
   for (const line of stdout.split('\n')) {
-    const match = line.match(/^\s*([a-z0-9:.-]+)\s+→\s+(.+)$/i);
+    const match = line.match(/^\s*([a-z0-9:.-]+)\s+(?:→|->)\s+(.+)$/i);
     if (match) {
       addresses[match[1]] = match[2].trim();
     }
@@ -145,6 +145,25 @@ function parseKeyList(stdout = '') {
 
 export function deriveOwsChainId(treasuryAsset) {
   return treasuryAsset === 'USDC' ? 'eip155:8453' : 'xrpl:mainnet';
+}
+
+function resolveFundingAddress(addresses = {}, chainId) {
+  if (!chainId) return null;
+  if (addresses[chainId]) return addresses[chainId];
+
+  const normalizedChainId = String(chainId).trim().toLowerCase();
+  if (normalizedChainId.startsWith('eip155:')) {
+    const evmAddress = Object.entries(addresses).find(([key]) => {
+      const normalizedKey = String(key).trim().toLowerCase();
+      return normalizedKey === 'eip155'
+        || normalizedKey === 'evm'
+        || normalizedKey.startsWith('eip155:');
+    });
+
+    return evmAddress?.[1] || null;
+  }
+
+  return null;
 }
 
 function buildPolicyDocument({ policyId, chainId, expiresAt }) {
@@ -527,7 +546,7 @@ export class OwsService {
       throw new Error(`Unable to resolve OWS wallet for ${walletName}`);
     }
 
-    const fundingAddress = wallet.addresses[walletContext.chainId] || null;
+    const fundingAddress = resolveFundingAddress(wallet.addresses, walletContext.chainId);
     if (!fundingAddress) {
       throw new Error(`OWS wallet ${walletName} does not expose an address for ${walletContext.chainId}`);
     }

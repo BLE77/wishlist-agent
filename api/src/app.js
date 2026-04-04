@@ -479,6 +479,9 @@ function buildExecutionSummary({ item, walletContext = {} }) {
     fallback: {
       provider: item.fallbackProvider || null,
       productType: item.fallbackProductType || null,
+      productId: item.fallbackProductId || null,
+      searchQuery: item.fallbackSearchQuery || null,
+      country: item.fallbackCountry || null,
       available: fallbackAvailable,
       ready: fallbackReady,
     },

@@ -48,6 +48,27 @@ The intended usage is:
 
 Allium should be treated as the detection layer, not the system of record.
 
+## Integration 4: Laso Fallback Execution
+
+Laso is the current real-world fallback execution partner when a merchant does not expose a direct x402 checkout target.
+
+The current build supports two honest fallback paths:
+
+- `gift_card_fallback`
+- `prepaid_card_fallback`
+
+Important behavior:
+
+- both fallback modes still require a supported x402 spend network for the treasury worker, currently `USDC` on Base
+- `gift_card_fallback` can search Laso's catalog by merchant/brand query or use an explicit `fallbackProductId`
+- `prepaid_card_fallback` procures the prepaid card but does not pretend the downstream merchant checkout is complete
+- fallback procurement is recorded as an intermediate execution artifact, not a fake final purchase
+
+Operational rule:
+
+- if the treasury is `RLUSD` on `XRPL`, the app should treat Laso fallback as blocked by network until the user switches the treasury to `USDC` on Base
+- if a Laso search query is ambiguous, the worker should pause and require a specific `fallbackProductId` instead of guessing
+
 ## Operating Rule
 
 The product should stay honest about what is live today:
@@ -56,4 +77,5 @@ The product should stay honest about what is live today:
 - RLUSD / XRPL is the treasury default
 - XMTP is the notification plan
 - Allium is the deposit detection plan
+- Laso gift-card and prepaid fallback execution are wired for supported x402 treasury networks
 - MoonPay is launch onboarding only and should not be a public hard dependency

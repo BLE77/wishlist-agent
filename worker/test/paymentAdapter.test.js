@@ -103,12 +103,14 @@ test('NoopPaymentAdapter blocks unsupported x402 networks explicitly', async () 
 test('resolveFallbackReadiness reports gift-card fallback readiness from item config', () => {
   const readiness = resolveFallbackReadiness({
     executionMode: 'gift_card_fallback',
-    fallbackProvider: 'gift card',
+    fallbackProvider: 'laso',
     fallbackProductType: 'gift card',
+    fallbackSearchQuery: 'nintendo',
   });
 
   assert.equal(readiness.state, 'gift_card_fallback_ready');
-  assert.equal(readiness.provider, 'gift_card');
+  assert.equal(readiness.provider, 'laso');
+  assert.equal(readiness.productType, 'gift_card');
   assert.equal(readiness.ready, true);
   assert.deepEqual(readiness.missingFields, []);
 });
@@ -125,7 +127,7 @@ test('NoopPaymentAdapter reports prepaid fallback as unconfigured when provider 
   assert.equal(result.status, 'prepaid_card_fallback_unconfigured');
   assert.equal(result.code, 'prepaid_card_fallback_missing_configuration');
   assert.equal(result.fallback.provider, null);
-  assert.equal(result.fallback.expectedProvider, 'prepaid_card');
+  assert.equal(result.fallback.expectedProductType, 'prepaid_card');
   assert.equal(result.fallback.ready, false);
 });
 
@@ -170,8 +172,8 @@ test('OwsCliPaymentAdapter executes a live x402 payment request when target url 
   assert.equal(result.response.txHash, '0xabc');
 });
 
-test('OwsCliPaymentAdapter surfaces gift-card fallback readiness without calling x402 execution', async () => {
-  let cliCalled = false;
+test('OwsCliPaymentAdapter uses Laso fallback instead of an x402 target url when gift-card fallback is selected', async () => {
+  const requests = [];
   const adapter = new OwsCliPaymentAdapter({
     env: {
       WORKER_SPEND_MODE: 'live_ready',
@@ -180,11 +182,42 @@ test('OwsCliPaymentAdapter surfaces gift-card fallback readiness without calling
       OWS_AGENT_API_KEY_ID: 'ows_key_demo_shopper',
       OWS_CHAIN_ID: 'eip155:8453',
       OWS_TREASURY_ASSET: 'USDC',
+      LASO_BASE_URL: 'https://laso.example',
     },
-    runPayRequest: () => {
-      cliCalled = true;
-      return { status: 0, stdout: '{}', stderr: '' };
+    runPayRequest: ({ url }) => {
+      requests.push(url);
+      if (url.includes('/auth')) {
+        return {
+          status: 0,
+          stdout: '{"auth":{"id_token":"eyJ-fallback-token"},"user_id":"user-lasotest"}',
+          stderr: '',
+        };
+      }
+
+      if (url.includes('/order-gift-card')) {
+        return {
+          status: 0,
+          stdout: '{"gift_card":{"card_id":"gc_456","laso_server_id":"nintendo-us","amount":25,"currency":"USD","country":"US","status":"completed","redemption_code":"ZXCV-6789"}}',
+          stderr: '',
+        };
+      }
+
+      throw new Error(`Unexpected paid request URL: ${url}`);
     },
+    fetchImpl: async () => ({
+      ok: true,
+      async text() {
+        return JSON.stringify({
+          gift_cards: [
+            {
+              laso_server_id: 'nintendo-us',
+              name: 'Nintendo eShop US',
+              currency: 'USD',
+            },
+          ],
+        });
+      },
+    }),
   });
 
   const result = await adapter.executePurchase({
@@ -196,16 +229,98 @@ test('OwsCliPaymentAdapter surfaces gift-card fallback readiness without calling
     item: {
       normalizedTitle: 'Blue Jeans',
       executionMode: 'gift_card_fallback',
-      fallbackProvider: 'gift_card',
+      paymentTargetUrl: 'https://pay.example.com/x402/blue-jeans',
+      fallbackProvider: 'laso',
       fallbackProductType: 'gift_card',
+      fallbackSearchQuery: 'nintendo',
+      currentPrice: 25,
+      currency: 'USD',
     },
   });
 
-  assert.equal(result.status, 'gift_card_fallback_ready');
-  assert.equal(result.code, 'gift_card_fallback_adapter_stubbed');
-  assert.equal(result.fallback.provider, 'gift_card');
+  assert.equal(result.status, 'gift_card_procured');
+  assert.equal(result.code, 'laso_gift_card_procured');
+  assert.equal(result.fallback.provider, 'laso');
   assert.equal(result.fallback.ready, true);
-  assert.equal(cliCalled, false);
+  assert.equal(requests.some((url) => url.includes('/auth')), true);
+  assert.equal(requests.some((url) => url.includes('/order-gift-card')), true);
+  assert.equal(requests.some((url) => url.includes('/x402/blue-jeans')), false);
+});
+
+test('OwsCliPaymentAdapter procures a Laso gift card through the fallback path', async () => {
+  const requests = [];
+  const adapter = new OwsCliPaymentAdapter({
+    env: {
+      WORKER_SPEND_MODE: 'live_ready',
+      WORKER_SPEND_PROVIDER: 'ows',
+      OWS_WALLET_ID: 'ows-demo-wallet',
+      OWS_AGENT_API_KEY_ID: 'ows_key_demo_shopper',
+      OWS_CHAIN_ID: 'eip155:8453',
+      OWS_TREASURY_ASSET: 'USDC',
+      LASO_BASE_URL: 'https://laso.example',
+    },
+    runPayRequest: ({ wallet, url, method }) => {
+      requests.push({ wallet, url, method });
+      if (url.includes('/auth')) {
+        return {
+          status: 0,
+          stdout: '{"auth":{"id_token":"eyJ-test-token"},"user_id":"user-lasotest"}',
+          stderr: '',
+        };
+      }
+
+      if (url.includes('/order-gift-card')) {
+        return {
+          status: 0,
+          stdout: '{"gift_card":{"card_id":"gc_123","laso_server_id":"nintendo-us","amount":50,"currency":"USD","country":"US","status":"completed","redemption_code":"ABCD-1234"}}',
+          stderr: '',
+        };
+      }
+
+      throw new Error(`Unexpected paid request URL: ${url}`);
+    },
+    fetchImpl: async (url) => ({
+      ok: true,
+      async text() {
+        assert.match(url, /\/search-gift-cards\?/);
+        return JSON.stringify({
+          gift_cards: [
+            {
+              laso_server_id: 'nintendo-us',
+              name: 'Nintendo eShop US',
+              currency: 'USD',
+            },
+          ],
+        });
+      },
+    }),
+  });
+
+  const result = await adapter.executePurchase({
+    purchaseAttemptId: 'attempt-laso-gift',
+    walletScope: {
+      owsWalletId: 'ows-demo-wallet',
+      chainId: 'eip155:8453',
+    },
+    item: {
+      normalizedTitle: 'Nintendo top-up',
+      currentPrice: 50,
+      executionMode: 'gift_card_fallback',
+      fallbackProvider: 'laso',
+      fallbackProductType: 'gift_card',
+      fallbackSearchQuery: 'nintendo',
+      fallbackCountry: 'US',
+      currency: 'USD',
+    },
+  });
+
+  assert.equal(result.status, 'gift_card_procured');
+  assert.equal(result.code, 'laso_gift_card_procured');
+  assert.equal(result.provider, 'laso');
+  assert.equal(result.artifact.cardId, 'gc_123');
+  assert.equal(result.artifact.hasRedemptionCode, true);
+  assert.equal(result.artifact.redemptionCodePreview, '***1234');
+  assert.equal(requests.length, 2);
 });
 
 test('OwsCliPaymentAdapter refuses live execution when the item has no x402 target url', async () => {

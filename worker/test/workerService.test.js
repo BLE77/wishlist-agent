@@ -356,8 +356,9 @@ test('gift-card fallback readiness is blocked honestly before execution', async 
         selectedVariant: { denomination: '25' },
         paymentRail: 'x402',
         executionMode: 'gift_card_fallback',
-        fallbackProvider: 'gift_card',
+        fallbackProvider: 'laso',
         fallbackProductType: 'gift_card',
+        fallbackSearchQuery: 'nintendo',
         createdAt: '2026-04-03T21:00:00.000Z',
       },
     ],
@@ -402,6 +403,89 @@ test('gift-card fallback readiness is blocked honestly before execution', async 
   assert.equal(attempt.errorCode, 'gift_card_fallback_adapter_stubbed');
   assert.equal(snapshot.jobs.find((job) => job.id === 'job-gift-fallback').state, 'completed');
   assert.equal(snapshot.auditLogs[0].eventType, 'purchase_awaiting_gift_card_fallback_adapter');
+});
+
+test('procured fallback instruments are recorded without marking the item purchased', async () => {
+  const repository = new MemoryWorkerRepository(createSeed({
+    items: [
+      {
+        id: 'item-gift-card',
+        userId: 'demo-user',
+        normalizedTitle: 'Gift Card Item',
+        merchant: 'shop.example.com',
+        status: 'confirmed',
+        currentPrice: 25,
+        maxPrice: 30,
+        reservedAmount: 30,
+        priority: 1,
+        autoBuyEnabled: true,
+        confidenceScore: 0.9,
+        productType: 'digital',
+        desiredVariant: { denomination: '25' },
+        selectedVariant: { denomination: '25' },
+        paymentRail: 'mpp',
+        executionMode: 'gift_card_fallback',
+        fallbackProvider: 'laso',
+        fallbackProductType: 'gift_card',
+        fallbackSearchQuery: 'nintendo',
+        finalApprovalRequired: false,
+        createdAt: '2026-04-03T21:00:00.000Z',
+      },
+    ],
+    jobs: [
+      {
+        id: 'job-gift-procured',
+        userId: 'demo-user',
+        itemId: 'item-gift-card',
+        jobType: 'attempt_purchase',
+        state: 'pending',
+        runAt: '2026-04-03T21:30:00.000Z',
+        payload: { purchaseAttemptId: 'attempt-gift-procured' },
+      },
+    ],
+    purchaseAttempts: [
+      {
+        id: 'attempt-gift-procured',
+        userId: 'demo-user',
+        itemId: 'item-gift-card',
+        state: 'queued',
+      },
+    ],
+  }));
+  const paymentAdapter = {
+    getSpendReadiness() {
+      return {
+        state: 'live_ready',
+      };
+    },
+    async executePurchase() {
+      return {
+        status: 'gift_card_procured',
+        code: 'laso_gift_card_procured',
+        message: 'Procured a Laso gift-card fallback for Gift Card Item.',
+        finalPrice: 25,
+        externalRef: 'gc_123',
+        artifact: {
+          cardId: 'gc_123',
+          hasRedemptionCode: true,
+        },
+      };
+    },
+  };
+  const now = () => new Date('2026-04-03T21:31:00.000Z');
+  const worker = createWorkerService({ repository, paymentAdapter, now, logger: { info() {} } });
+
+  await worker.runOnce();
+  const snapshot = repository.snapshot();
+  const attempt = snapshot.purchaseAttempts.find((entry) => entry.id === 'attempt-gift-procured');
+  const item = snapshot.items.find((entry) => entry.id === 'item-gift-card');
+
+  assert.equal(attempt.state, 'gift_card_procured');
+  assert.equal(attempt.finalPrice, 25);
+  assert.equal(item.status, 'confirmed');
+  assert.equal(snapshot.jobs.find((job) => job.id === 'job-gift-procured').state, 'completed');
+  assert.equal(snapshot.auditLogs[0].eventType, 'purchase_notification_intent_emitted');
+  assert.equal(snapshot.auditLogs[1].eventType, 'gift_card_fallback_procured');
 });
 
 test('unsupported x402 spend network blocks purchase attempts without retrying', async () => {

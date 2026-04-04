@@ -14,8 +14,11 @@ const DEFAULT_FORM = {
   color: 'Blue',
   variantNote: '',
   priority: 1,
-  paymentRail: 'x402',
+  executionMode: 'x402_direct',
   paymentTargetUrl: '',
+  fallbackProductId: '',
+  fallbackSearchQuery: '',
+  fallbackCountry: 'US',
 };
 
 const DEFAULT_PROFILE = {
@@ -213,14 +216,22 @@ function getNotificationChannelLabel(channel = '') {
 }
 
 function getExecutionMode(item = {}) {
-  return item.executionMode || item.execution_mode || (item.paymentRail === 'x402' ? 'x402' : 'gift_card_fallback');
+  if (item.executionMode || item.execution_mode) {
+    return item.executionMode || item.execution_mode;
+  }
+
+  if (item.paymentRail === 'manual') return 'manual_checkout_required';
+  if (item.paymentRail === 'mpp' && item.fallbackProductType === 'prepaid_card') return 'prepaid_card_fallback';
+  if (item.paymentRail === 'mpp') return 'gift_card_fallback';
+  if (item.paymentRail === 'x402') return 'x402_direct';
+  return 'manual_checkout_required';
 }
 
 function getExecutionModeCopy(item = {}) {
   const mode = getExecutionMode(item);
   const paymentRail = String(item.paymentRail || '').toLowerCase();
 
-  if (mode === 'x402') {
+  if (mode === 'x402_direct') {
     return {
       label: 'x402 spend',
       detail: item.paymentTargetUrl
@@ -229,17 +240,24 @@ function getExecutionModeCopy(item = {}) {
     };
   }
 
-  if (mode === 'manual' || paymentRail === 'manual') {
+  if (mode === 'manual_checkout_required' || paymentRail === 'manual') {
     return {
       label: 'Manual checkout',
       detail: 'A human must complete checkout for this item. The worker will not try to auto-spend it.',
     };
   }
 
+  if (mode === 'prepaid_card_fallback') {
+    return {
+      label: 'Laso prepaid fallback',
+      detail: 'The worker can procure a prepaid card through Laso when the treasury runs on a supported x402 network.',
+    };
+  }
+
   if (mode === 'gift_card_fallback' || paymentRail === 'mpp' || paymentRail === 'gift_card') {
     return {
-      label: 'Gift-card fallback',
-      detail: 'Use the fallback path when x402 is not available or the checkout is not machine-payable.',
+      label: 'Laso gift-card fallback',
+      detail: 'The worker can procure a merchant gift card through Laso when x402 checkout is not available.',
     };
   }
 
@@ -250,7 +268,7 @@ function getExecutionModeCopy(item = {}) {
 }
 
 function getFinalApprovalCopy(item = {}) {
-  const required = Boolean(item.finalApprovalRequired ?? item.final_approval_required ?? (getExecutionMode(item) === 'x402'));
+  const required = Boolean(item.finalApprovalRequired ?? item.final_approval_required ?? (getExecutionMode(item) === 'x402_direct'));
   const status = String(item.finalApprovalStatus || item.final_approval_status || 'pending').toLowerCase();
 
   let label = 'Approval pending';
@@ -297,6 +315,144 @@ function isNotificationLog(log = {}) {
     || eventType === 'treasury_funding_reconciled'
     || eventType === 'purchase_succeeded'
     || eventType === 'policy_denied';
+}
+
+function isExecutionLog(log = {}) {
+  const eventType = String(log.eventType || '');
+  return eventType === 'execution_requested'
+    || eventType.startsWith('purchase_')
+    || eventType.endsWith('_fallback_procured');
+}
+
+function getLogMetadata(log = {}) {
+  return log.metadataJson || log.metadata || {};
+}
+
+function getExecutionStateCopy(item = {}) {
+  const state = String(item.execution?.readiness?.state || '').toLowerCase();
+
+  if (state === 'ready') {
+    return {
+      label: 'Ready to execute',
+      detail: 'Policy, wallet, and approval gates are all open. The worker can attempt the configured execution route now.',
+    };
+  }
+
+  if (state === 'awaiting_final_approval') {
+    return {
+      label: 'Waiting on approval',
+      detail: 'The final cart approval gate is still closed for this item.',
+    };
+  }
+
+  if (state === 'missing_payment_target') {
+    return {
+      label: 'Missing x402 target',
+      detail: 'The item is set to direct x402 spend, but it still needs the machine-payable target URL.',
+    };
+  }
+
+  if (state === 'manual_checkout_only') {
+    return {
+      label: 'Manual checkout only',
+      detail: 'This item still needs a human checkout path or a fallback instrument before it can move automatically.',
+    };
+  }
+
+  if (state === 'blocked_by_policy') {
+    return {
+      label: 'Blocked by policy',
+      detail: 'Funding, size, merchant, or payment requirements are still failing the policy check.',
+    };
+  }
+
+  if (state === 'wallet_not_ready') {
+    return {
+      label: 'Treasury not ready',
+      detail: 'The treasury wallet or scoped agent credential is still missing for this item.',
+    };
+  }
+
+  return {
+    label: 'Execution pending',
+    detail: 'The backend is still deciding whether this item can move forward automatically.',
+  };
+}
+
+function buildLatestExecutionEventByItem(auditLogs = []) {
+  const map = new Map();
+
+  for (const log of auditLogs) {
+    if (!log?.itemId || map.has(log.itemId) || !isExecutionLog(log)) continue;
+    map.set(log.itemId, log);
+  }
+
+  return map;
+}
+
+function getExecutionActivityCopy(log = {}) {
+  if (!log?.eventType) return null;
+
+  const metadata = getLogMetadata(log);
+  const result = metadata.result || {};
+  const artifact = result.artifact || {};
+  const resolvedProduct = result.resolvedProduct || {};
+
+  if (log.eventType === 'gift_card_fallback_procured') {
+    const lines = [
+      resolvedProduct.name ? `Gift card: ${resolvedProduct.name}` : null,
+      artifact.amount ? `Amount: ${formatMoney(artifact.amount, artifact.currency || 'USD')}` : null,
+      artifact.redemptionCodePreview ? `Code preview: ${artifact.redemptionCodePreview}` : null,
+      artifact.redemptionUrlHost ? `Redeem at: ${artifact.redemptionUrlHost}` : null,
+    ].filter(Boolean);
+
+    return {
+      label: 'Gift card ready',
+      detail: log.detail || 'The worker procured a gift card fallback for this item.',
+      lines,
+    };
+  }
+
+  if (log.eventType === 'prepaid_card_fallback_procured') {
+    const cardSummary = artifact.cardSummary || {};
+    const expiry = [cardSummary.expMonth, cardSummary.expYear].filter(Boolean).join('/');
+    const lines = [
+      artifact.usdAmount ? `Load amount: ${formatMoney(artifact.usdAmount, 'USD')}` : null,
+      cardSummary.last4 ? `Card ending: ${cardSummary.last4}` : null,
+      cardSummary.availableBalance !== undefined && cardSummary.availableBalance !== null
+        ? `Available balance: ${formatMoney(cardSummary.availableBalance, 'USD')}`
+        : null,
+      expiry ? `Expires: ${expiry}` : null,
+    ].filter(Boolean);
+
+    return {
+      label: 'Prepaid card ready',
+      detail: log.detail || 'The worker procured a prepaid fallback for this item.',
+      lines,
+    };
+  }
+
+  if (log.eventType === 'purchase_succeeded') {
+    return {
+      label: 'Purchase succeeded',
+      detail: log.detail || 'The purchase completed successfully.',
+      lines: [],
+    };
+  }
+
+  if (log.eventType === 'execution_requested') {
+    return {
+      label: 'Execution queued',
+      detail: log.detail || 'The item has been queued for execution.',
+      lines: [],
+    };
+  }
+
+  return {
+    label: String(log.eventType || 'Execution update').replace(/_/g, ' '),
+    detail: log.detail || 'The backend recorded a new execution event for this item.',
+    lines: [],
+  };
 }
 
 function getRouteState() {
@@ -349,6 +505,46 @@ function formatTreasuryAddress(address) {
   if (!address) return 'Treasury address pending';
   if (address.length <= 18) return address;
   return `${address.slice(0, 10)}…${address.slice(-6)}`;
+}
+
+function deriveFallbackSearchQuery(preview = {}) {
+  const merchant = String(preview.merchant || '').trim().toLowerCase();
+  if (merchant) {
+    const merchantParts = merchant.split('.').filter(Boolean).filter((segment) => segment !== 'www');
+    if (merchantParts.length > 0) {
+      return merchantParts[0];
+    }
+  }
+
+  const title = String(preview.normalizedTitle || preview.title || '').trim();
+  return title || '';
+}
+
+function buildExecutionPayload(form) {
+  const executionMode = form.executionMode || 'x402_direct';
+  const usesLaso = executionMode === 'gift_card_fallback' || executionMode === 'prepaid_card_fallback';
+
+  return {
+    ...form,
+    executionMode,
+    paymentRail: executionMode === 'x402_direct'
+      ? 'x402'
+      : executionMode === 'manual_checkout_required'
+        ? 'manual'
+        : 'mpp',
+    paymentTargetUrl: executionMode === 'x402_direct' ? String(form.paymentTargetUrl || '').trim() : '',
+    fallbackProvider: usesLaso ? 'laso' : null,
+    fallbackProductType: executionMode === 'gift_card_fallback'
+      ? 'gift_card'
+      : executionMode === 'prepaid_card_fallback'
+        ? 'prepaid_card'
+        : null,
+    fallbackProductId: usesLaso ? String(form.fallbackProductId || '').trim() : null,
+    fallbackSearchQuery: executionMode === 'gift_card_fallback'
+      ? String(form.fallbackSearchQuery || '').trim()
+      : null,
+    fallbackCountry: usesLaso ? String(form.fallbackCountry || 'US').trim().toUpperCase() : null,
+  };
 }
 
 function getSpendRailCopy(treasuryContext, treasuryIntegration = null) {
@@ -783,6 +979,7 @@ export default function App() {
   const notificationLogs = useMemo(() => {
     return auditLogs.filter(isNotificationLog).slice(0, 8);
   }, [auditLogs]);
+  const latestExecutionEventByItem = useMemo(() => buildLatestExecutionEventByItem(auditLogs), [auditLogs]);
   const totalReserved = useMemo(() => {
     return items.reduce((sum, item) => sum + Number(item.fundedAmount || 0), 0);
   }, [items]);
@@ -891,6 +1088,7 @@ export default function App() {
         fundingGoal: previewData.currentPrice ?? current.fundingGoal,
         maxPrice: previewData.currentPrice ?? current.maxPrice,
         paymentTargetUrl: previewData.paymentTargetUrl || current.paymentTargetUrl || '',
+        fallbackSearchQuery: current.fallbackSearchQuery || deriveFallbackSearchQuery(previewData),
       }));
     } catch (err) {
       setError(err.message);
@@ -905,9 +1103,10 @@ export default function App() {
     setBusyAction('import');
 
     try {
+      const submission = buildExecutionPayload(form);
       await request('/api/wishlist/items', {
         method: 'POST',
-        body: JSON.stringify(form),
+        body: JSON.stringify(submission),
       });
 
       setPreview(null);
@@ -918,6 +1117,7 @@ export default function App() {
       await load();
     } catch (err) {
       if (intakeMode === 'screenshot') {
+        const submission = buildExecutionPayload(form);
         const localItem = {
           id: `local-${Date.now()}`,
           sourceType: 'screenshot',
@@ -931,7 +1131,14 @@ export default function App() {
           fundedAmount: 0,
           maxPrice: form.maxPrice,
           priority: form.priority,
-          paymentRail: form.paymentRail,
+          paymentRail: submission.paymentRail,
+          executionMode: submission.executionMode,
+          fallbackProvider: submission.fallbackProvider,
+          fallbackProductType: submission.fallbackProductType,
+          fallbackProductId: submission.fallbackProductId,
+          fallbackSearchQuery: submission.fallbackSearchQuery,
+          fallbackCountry: submission.fallbackCountry,
+          paymentTargetUrl: submission.paymentTargetUrl,
           treasuryAsset: profile.treasuryAsset,
           createdAt: new Date().toISOString(),
           evaluation: {
@@ -1078,6 +1285,21 @@ export default function App() {
 
     try {
       await request(`/api/wishlist/items/${itemId}/approve`, { method: 'POST' });
+      await load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyAction('');
+    }
+  }
+
+  async function handleExecute(itemId, itemTitle) {
+    setError('');
+    setBusyAction(`execute:${itemId}`);
+
+    try {
+      await request(`/api/wishlist/items/${itemId}/execute`, { method: 'POST' });
+      setShareMessage(`Execution queued for ${itemTitle}.`);
       await load();
     } catch (err) {
       setError(err.message);
@@ -1698,16 +1920,17 @@ export default function App() {
                     />
                   </label>
                   <label>
-                    Payment rail
-                    <select value={form.paymentRail} onChange={(event) => setForm({ ...form, paymentRail: event.target.value })}>
-                      <option value="x402">x402 spend</option>
-                      <option value="mpp">Gift-card fallback</option>
-                      <option value="manual">Manual checkout</option>
+                    Execution route
+                    <select value={form.executionMode} onChange={(event) => setForm({ ...form, executionMode: event.target.value })}>
+                      <option value="x402_direct">x402 direct</option>
+                      <option value="gift_card_fallback">Laso gift-card fallback</option>
+                      <option value="prepaid_card_fallback">Laso prepaid fallback</option>
+                      <option value="manual_checkout_required">Manual checkout</option>
                     </select>
                   </label>
                 </div>
 
-                {form.paymentRail === 'x402' && (
+                {form.executionMode === 'x402_direct' && (
                   <label>
                     x402 payment target URL
                     <input
@@ -1720,6 +1943,58 @@ export default function App() {
                       If you pick gift-card fallback or manual checkout, the worker will not use x402.
                     </span>
                   </label>
+                )}
+
+                {form.executionMode === 'gift_card_fallback' && (
+                  <>
+                    <label>
+                      Laso gift-card search query
+                      <input
+                        placeholder="nintendo, amazon, uber"
+                        value={form.fallbackSearchQuery}
+                        onChange={(event) => setForm({ ...form, fallbackSearchQuery: event.target.value })}
+                      />
+                      <span className="helper-copy">
+                        Use the brand or merchant name. If multiple Laso cards match, the worker will pause and ask for a specific product id instead of guessing.
+                      </span>
+                    </label>
+                    <div className="row">
+                      <label>
+                        Optional Laso product id
+                        <input
+                          placeholder="nintendo-eshop-for-us-account-sa"
+                          value={form.fallbackProductId}
+                          onChange={(event) => setForm({ ...form, fallbackProductId: event.target.value })}
+                        />
+                      </label>
+                      <label>
+                        Country
+                        <input
+                          maxLength="2"
+                          placeholder="US"
+                          value={form.fallbackCountry}
+                          onChange={(event) => setForm({ ...form, fallbackCountry: event.target.value.toUpperCase() })}
+                        />
+                      </label>
+                    </div>
+                  </>
+                )}
+
+                {form.executionMode === 'prepaid_card_fallback' && (
+                  <div className="row">
+                    <label>
+                      Country
+                      <input
+                        maxLength="2"
+                        placeholder="US"
+                        value={form.fallbackCountry}
+                        onChange={(event) => setForm({ ...form, fallbackCountry: event.target.value.toUpperCase() })}
+                      />
+                      <span className="helper-copy">
+                        Laso prepaid cards are U.S.-only today. The worker will procure the card but not pretend the merchant checkout itself is complete.
+                      </span>
+                    </label>
+                  </div>
                 )}
 
                 <div className="button-row">
@@ -1806,8 +2081,11 @@ export default function App() {
             const reserveShortfall = Math.max(Number(item.fundingGoal || 0) - Number(item.fundedAmount || 0), 0);
             const statusCopy = getStatusCopy(item);
             const executionModeCopy = getExecutionModeCopy(item);
+            const executionStateCopy = getExecutionStateCopy(item);
             const finalApprovalCopy = getFinalApprovalCopy(item);
+            const executionActivity = getExecutionActivityCopy(latestExecutionEventByItem.get(item.id));
             const railCopy = executionModeCopy;
+            const canRunExecution = Boolean(item.execution?.readiness?.canQueueExecution);
 
             return (
               <article key={item.id} className={`card ${isFocused ? 'card-focused' : ''}`}>
@@ -1845,9 +2123,24 @@ export default function App() {
                     </div>
                     <div className="summary-chip">
                       <span>Rail</span>
-                      <strong>{item.paymentRail === 'x402' ? 'x402 spend' : item.paymentRail === 'mpp' ? 'Gift-card fallback' : item.paymentRail === 'manual' ? 'Manual checkout' : 'TBD'}</strong>
+                      <strong>{
+                        item.paymentRail === 'x402'
+                          ? 'x402 spend'
+                          : item.paymentRail === 'mpp' && item.fallbackProductType === 'prepaid_card'
+                            ? 'Laso prepaid fallback'
+                            : item.paymentRail === 'mpp'
+                              ? 'Laso gift-card fallback'
+                              : item.paymentRail === 'manual'
+                                ? 'Manual checkout'
+                                : 'TBD'
+                      }</strong>
+                    </div>
+                    <div className="summary-chip">
+                      <span>Execution state</span>
+                      <strong>{executionStateCopy.label}</strong>
                     </div>
                     <p className="inline-note">{executionModeCopy.detail}</p>
+                    <p className="inline-note">{executionStateCopy.detail}</p>
                     <div className="summary-chip">
                       <span>Final approval</span>
                       <strong>{finalApprovalCopy.label}</strong>
@@ -1864,6 +2157,18 @@ export default function App() {
                           ? 'Manual checkout stays visible when the merchant needs a human to finish the purchase.'
                           : 'The gift-card fallback path stays visible when x402 is not available or not supported.'}
                     </p>
+                    {executionActivity && (
+                      <>
+                        <div className="summary-chip">
+                          <span>Latest execution</span>
+                          <strong>{executionActivity.label}</strong>
+                        </div>
+                        <p className="inline-note">{executionActivity.detail}</p>
+                        {executionActivity.lines.map((line) => (
+                          <p key={`${item.id}-${line}`} className="inline-note">{line}</p>
+                        ))}
+                      </>
+                    )}
                   </div>
                   {item.syncNote && <p className="inline-note">{item.syncNote}</p>}
                   <div className="button-row button-row-compact">
@@ -1899,6 +2204,14 @@ export default function App() {
                           : 'Final cart approval is not required for this item.'}
                       </div>
                     )}
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() => handleExecute(item.id, item.normalizedTitle)}
+                      disabled={item.localOnly || !canRunExecution || busyAction === `execute:${item.id}`}
+                    >
+                      {busyAction === `execute:${item.id}` ? 'Queueing execution...' : 'Run execution'}
+                    </button>
                   </div>
                   <div className="row actions">
                     <input

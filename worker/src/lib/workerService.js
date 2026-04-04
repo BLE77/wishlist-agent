@@ -544,6 +544,57 @@ export function createWorkerService({
       return;
     }
 
+    if (result.status === 'gift_card_procured' || result.status === 'prepaid_card_procured') {
+      const procuredState = result.status === 'gift_card_procured'
+        ? 'gift_card_procured'
+        : 'prepaid_card_procured';
+      const procuredEventType = result.status === 'gift_card_procured'
+        ? 'gift_card_fallback_procured'
+        : 'prepaid_card_fallback_procured';
+      const procuredMessage = result.message
+        ?? (result.status === 'gift_card_procured'
+          ? `Procured a gift-card fallback for ${item.normalizedTitle}.`
+          : `Procured a prepaid-card fallback for ${item.normalizedTitle}.`);
+
+      await repository.updatePurchaseAttempt(purchaseAttemptId, {
+        state: procuredState,
+        finalPrice: result.finalPrice ?? evaluation.currentPrice,
+        errorCode: result.code ?? null,
+        errorDetail: procuredMessage,
+        completedAt: now().toISOString(),
+      });
+      await repository.appendAuditLog({
+        userId: job.userId,
+        itemId: item.id,
+        jobId: job.id,
+        purchaseAttemptId,
+        eventType: procuredEventType,
+        detail: procuredMessage,
+        metadata: {
+          result,
+          walletScope: summarizeWalletScope(walletScope),
+        },
+      });
+      await emitNotificationIntent({
+        runtime,
+        walletScope,
+        job,
+        kind: 'purchase',
+        eventType: procuredEventType,
+        itemId: item.id,
+        purchaseAttemptId,
+        title: result.status === 'gift_card_procured' ? 'Gift card ready' : 'Prepaid card ready',
+        message: procuredMessage,
+        metadata: { result },
+      });
+      await repository.completeJob(job.id, {
+        purchaseAttemptId,
+        procuredState,
+        result,
+      });
+      return;
+    }
+
     if (
       result.status === 'non_live'
       || result.status === 'live_unconfigured'
