@@ -1721,81 +1721,103 @@ export default function App() {
   if (authRequired) {
     return (
       <div className="shell shell-auth">
-        <section className="landing-grid landing-grid-auth">
-          <article className="info-card">
-            <span className="info-step">01</span>
-            <h3>Sign in with Base</h3>
-            <p>The private owner dashboard now requires a Base wallet signature. Guest owner sessions are disabled in production.</p>
-          </article>
-          <article className="info-card">
-            <span className="info-step">02</span>
-            <h3>Keep OWS separate</h3>
-            <p>Your browser wallet proves identity. The OWS wallet remains the managed treasury the worker spends from.</p>
-          </article>
-          <article className="info-card">
-            <span className="info-step">03</span>
-            <h3>Share page still works</h3>
-            <p>Public wishlist links stay open for gifting. Only the owner controls require wallet sign-in now.</p>
-          </article>
-        </section>
-
         <header className="hero hero-auth">
-          <div className="hero-copy">
-            <p className="eyebrow">Owner access</p>
-            <h1>Connect a Base wallet to open the dashboard</h1>
+          <div className="hero-copy hero-copy-auth">
+            <p className="eyebrow">Wishlist Agent</p>
+            <h1>WANT!</h1>
+            <p className="auth-display">A crypto-funded personal shopper for the things you actually want.</p>
             <p className="lede">
-              Owner identity now comes from a signed Base wallet challenge. That session unlocks your private wishlist, treasury, and policy controls.
+              Save the item, fund one treasury wallet, and approve the final cart when the shopper agent is ready to buy. Owner access starts with a Base wallet signature so the private dashboard stays tied to you instead of the browser.
             </p>
             <div className="hero-actions">
               <button type="button" onClick={handleWalletLogin} disabled={busyAction === 'wallet-auth'}>
                 {busyAction === 'wallet-auth' ? 'Connecting wallet...' : 'WANT!'}
               </button>
+              <a className="gift-link secondary-link" href={buildShareUrl(profile.shareSlug)}>
+                View gift page
+              </a>
             </div>
-            <div className="hero-pills">
-              <span className="pill">Wallet signature -&gt; owner session</span>
-              <span className="pill">OWS treasury -&gt; managed wallet</span>
-              <span className="pill">Public page -&gt; still giftable</span>
-            </div>
+            <p className="auth-inline-note">Base proves the owner identity. OWS keeps the treasury wallet and spend policy separate.</p>
+            {!hasInjectedWallet() && (
+              <p className="helper-copy">
+                No injected wallet was detected in this browser. Open the site with a Base-compatible wallet extension or embedded wallet browser first.
+              </p>
+            )}
           </div>
-          <div className="hero-card hero-card-metrics">
-            <div className="metric">
-              <span>Required auth</span>
-              <strong>Base wallet</strong>
+          <div className="hero-card auth-proof">
+            <div className="auth-proof-copy">
+              <p className="section-kicker">Owner access</p>
+              <h2>One signature unlocks the private shopper dashboard.</h2>
+              <p className="subtle-copy">
+                Public gifting stays open. Only the owner controls, treasury settings, and policy tools sit behind wallet sign-in.
+              </p>
             </div>
-            <div className="metric">
-              <span>Treasury asset</span>
-              <strong>{profile.treasuryAsset || 'USDC'}</strong>
-            </div>
-            <div className="metric">
-              <span>Treasury network</span>
-              <strong>eip155:8453</strong>
-            </div>
-            <div className="metric">
-              <span>Wallet detected</span>
-              <strong>{hasInjectedWallet() ? 'Yes' : 'No'}</strong>
+            <div className="auth-proof-grid">
+              <div className="metric auth-proof-item">
+                <span>Required auth</span>
+                <strong>Base wallet</strong>
+              </div>
+              <div className="metric auth-proof-item">
+                <span>Treasury asset</span>
+                <strong>{profile.treasuryAsset || 'USDC'}</strong>
+              </div>
+              <div className="metric auth-proof-item">
+                <span>Treasury network</span>
+                <strong>eip155:8453</strong>
+              </div>
+              <div className="metric auth-proof-item">
+                <span>Wallet detected</span>
+                <strong>{hasInjectedWallet() ? 'Yes' : 'No'}</strong>
+              </div>
             </div>
           </div>
         </header>
 
         {error && <div className="error-banner">{error}</div>}
 
+        <section className="landing-grid landing-grid-auth auth-steps">
+          <article className="info-card">
+            <span className="info-step">01</span>
+            <h3>Drop in the item</h3>
+            <p>Start from the real product link or screenshot so the agent can normalize the title, price, and merchant.</p>
+          </article>
+          <article className="info-card">
+            <span className="info-step">02</span>
+            <h3>Fund the treasury</h3>
+            <p>Use one Base treasury wallet for the queue. The worker only moves when real funds are available.</p>
+          </article>
+          <article className="info-card">
+            <span className="info-step">03</span>
+            <h3>Approve the cart</h3>
+            <p>The agent can prepare the route, but the owner still approves the final cart before money moves.</p>
+          </article>
+        </section>
+
         <section className="panel auth-panel">
           <div className="panel-heading">
             <div>
-              <p className="section-kicker">Sign in</p>
-              <h2>Owner dashboard access</h2>
+              <p className="section-kicker">Why this is separate</p>
+              <h2>Login wallet in front. Managed treasury behind it.</h2>
             </div>
-            <p className="subtle-copy">Connect a Base-compatible wallet, sign the challenge once, and the server will issue the owner session token it already uses for the API.</p>
+            <p className="subtle-copy">Your browser wallet signs the owner session. The OWS wallet stays scoped to treasury, policy, and execution so the agent never spends from your personal wallet directly.</p>
           </div>
-          <div className="stack">
-            <button type="button" onClick={handleWalletLogin} disabled={busyAction === 'wallet-auth'}>
-              {busyAction === 'wallet-auth' ? 'Connecting wallet...' : 'Connect Base wallet'}
-            </button>
-            {!hasInjectedWallet() && (
-              <p className="helper-copy">
-                No injected wallet was detected in this browser. Open the site with a Base-compatible wallet extension or embedded wallet browser first.
-              </p>
-            )}
+          <div className="auth-panel-grid">
+            <div className="summary-chip">
+              <span>Identity</span>
+              <strong>Wallet signature -&gt; owner session</strong>
+            </div>
+            <div className="summary-chip">
+              <span>Treasury</span>
+              <strong>OWS wallet -&gt; managed spend rail</strong>
+            </div>
+            <div className="summary-chip">
+              <span>Public page</span>
+              <strong>Still open for gifting</strong>
+            </div>
+            <div className="summary-chip">
+              <span>Phase 1</span>
+              <strong>Crypto funding first</strong>
+            </div>
           </div>
         </section>
       </div>

@@ -247,6 +247,26 @@ button.ghost.active {
   max-width: 8ch;
 }
 
+.hero-auth h1 {
+  max-width: none;
+  font-size: clamp(4.4rem, 17vw, 8.8rem);
+  line-height: 0.86;
+}
+
+.hero-copy-auth {
+  gap: 16px;
+}
+
+.auth-display {
+  margin: 0;
+  max-width: 12ch;
+  color: var(--text-strong);
+  font-size: clamp(1.4rem, 3vw, 2.3rem);
+  font-weight: 700;
+  line-height: 1.02;
+  letter-spacing: -0.04em;
+}
+
 .lede {
   max-width: 42rem;
   color: var(--text-soft);
@@ -277,6 +297,16 @@ button.ghost.active {
 .hero-actions button {
   font-size: 1rem;
   letter-spacing: 0.08em;
+}
+
+.auth-inline-note {
+  margin: 0;
+  padding: 12px 14px;
+  max-width: 42rem;
+  color: var(--text-soft);
+  background: rgba(255, 255, 255, 0.62);
+  border: 1px solid var(--line);
+  border-radius: 999px;
 }
 
 .pill,
@@ -426,6 +456,34 @@ button.ghost.active {
 .hero-card-metrics {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+}
+
+.auth-proof {
+  gap: 18px;
+  align-self: stretch;
+}
+
+.auth-proof-copy {
+  display: grid;
+  gap: 8px;
+}
+
+.auth-proof-copy h2 {
+  margin: 0;
+  color: #fffdf9;
+  font-size: clamp(1.5rem, 3vw, 2.4rem);
+  line-height: 0.98;
+  letter-spacing: -0.04em;
+}
+
+.auth-proof-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+.auth-proof-item {
+  min-height: auto;
 }
 
 .metric {
@@ -584,6 +642,19 @@ code,
   color: #f8f4ee;
 }
 
+.auth-steps .info-card,
+.auth-steps .info-card:first-child {
+  background: rgba(255, 251, 245, 0.84);
+  color: var(--text);
+  border-color: var(--line);
+}
+
+.auth-steps .info-card p,
+.auth-steps .info-card h3,
+.auth-steps .info-card .info-step {
+  color: inherit;
+}
+
 .info-step {
   color: var(--accent);
   font-size: 0.82rem;
@@ -693,6 +764,12 @@ code,
 
 .share-card {
   background: linear-gradient(180deg, rgba(255, 251, 245, 0.94), rgba(250, 243, 233, 0.92));
+}
+
+.auth-panel-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
 }
 
 .visibility-note,
@@ -1084,6 +1161,11 @@ input::placeholder {
   .storefront-hero {
     grid-template-columns: minmax(0, 1.08fr) minmax(320px, 0.92fr);
   }
+
+  .auth-proof-grid,
+  .auth-panel-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (min-width: 960px) {
@@ -1132,6 +1214,11 @@ input::placeholder {
     max-width: 9ch;
   }
 
+  .hero-auth h1 {
+    max-width: none;
+    font-size: clamp(3.8rem, 23vw, 5.8rem);
+  }
+
   .hero-card-metrics {
     grid-template-columns: 1fr;
   }
@@ -1158,5 +1245,9 @@ input::placeholder {
   .hero-actions button,
   .hero-actions .gift-link {
     width: 100%;
+  }
+
+  .auth-inline-note {
+    border-radius: 22px;
   }
 }
