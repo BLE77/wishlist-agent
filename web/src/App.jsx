@@ -665,11 +665,56 @@ function getSpendRailCopy(treasuryContext, treasuryIntegration = null) {
   };
 }
 
+function getTreasuryActionSteps({
+  treasuryContext,
+  treasuryIntegration,
+  awaitingFundsCount = 0,
+}) {
+  const treasuryAsset = treasuryContext?.treasuryAsset || 'crypto';
+  const chainId = treasuryContext?.chainId || 'the configured network';
+  const executionState = treasuryIntegration?.executionState || null;
+
+  if (!treasuryContext?.fundingAddress) {
+    return [
+      'Wait for wallet provisioning to finish before sharing the treasury address.',
+      'Once the address appears, send funds directly into the treasury wallet.',
+      'Reconcile the confirmed deposit so the worker can use the balance snapshot.',
+    ];
+  }
+
+  if (executionState === 'blocked_unsupported_network') {
+    return [
+      'Switch the treasury to USDC on Base so the live spend path is on a supported execution network.',
+      'Fund the new Base treasury address with real USDC.',
+      'Reconcile the deposit, then approve and execute the item again.',
+    ];
+  }
+
+  if (executionState === 'compatible_requires_item_target' || executionState === 'compatible_but_adapter_stubbed') {
+    const waitingMessage = awaitingFundsCount > 0
+      ? `${awaitingFundsCount} queued item${awaitingFundsCount === 1 ? ' is' : 's are'} already waiting on confirmed treasury funds.`
+      : 'The queue is ready to react once funds land and the item has a direct target or fallback configured.';
+
+    return [
+      `Send real ${treasuryAsset} on ${chainId} to the treasury address shown here.`,
+      'Use “Reconcile treasury deposit” after the transfer confirms so the live balance snapshot updates immediately.',
+      waitingMessage,
+    ];
+  }
+
+  return [
+    `Fund the treasury with ${treasuryAsset} on ${chainId}.`,
+    'Reconcile the deposit so the worker sees the balance that actually landed.',
+    'Approve the final cart and re-run execution when the item is ready.',
+  ];
+}
+
 function TreasuryDepositCard({
   treasuryContext,
   treasuryIntegration,
   headline,
   message,
+  items = [],
   onCopyTreasuryAddress,
   onSwitchToSupportedTreasury = null,
   switchingTreasury = false,
@@ -679,6 +724,21 @@ function TreasuryDepositCard({
   const treasuryAsset = treasuryContext?.treasuryAsset || 'crypto';
   const depositReady = Boolean(treasuryAddress);
   const spendRailCopy = getSpendRailCopy(treasuryContext, treasuryIntegration);
+  const awaitingFundsCount = Array.isArray(items)
+    ? items.filter((item) => {
+        const attemptState = String(
+          item?.latestPurchaseAttempt?.state
+            || item?.latest_purchase_attempt?.state
+            || '',
+        ).toLowerCase();
+        return attemptState === 'awaiting_onchain_funds';
+      }).length
+    : 0;
+  const treasuryActionSteps = getTreasuryActionSteps({
+    treasuryContext,
+    treasuryIntegration,
+    awaitingFundsCount,
+  });
   const canSwitchToSupportedTreasury = treasuryIntegration?.executionState === 'blocked_unsupported_network'
     && typeof onSwitchToSupportedTreasury === 'function';
 
@@ -715,6 +775,10 @@ function TreasuryDepositCard({
             <span>Execution rail</span>
             <strong>{spendRailCopy.label}</strong>
           </div>
+          <div className="summary-chip">
+            <span>Queued for funds</span>
+            <strong>{awaitingFundsCount > 0 ? `${awaitingFundsCount} item${awaitingFundsCount === 1 ? '' : 's'}` : 'None'}</strong>
+          </div>
         </div>
         <div className="deposit-address">
           <span>Treasury address</span>
@@ -744,6 +808,12 @@ function TreasuryDepositCard({
               : 'The treasury address is not configured yet, so the direct deposit flow cannot be completed.'}
           </p>
           <p className="helper-copy">{spendRailCopy.detail}</p>
+          <div className="action-steps">
+            <span>Next steps</span>
+            {treasuryActionSteps.map((step, index) => (
+              <p key={`${treasuryAsset}-${index}`} className="inline-note">{index + 1}. {step}</p>
+            ))}
+          </div>
         </div>
       </div>
     </section>
@@ -1600,6 +1670,7 @@ export default function App() {
         message={treasuryContext?.fundingAddress
           ? 'This is the visible funding path. Copy the treasury address and send crypto directly into the wallet the agent spends from.'
           : 'This is the visible funding path, but the treasury wallet is still provisioning so deposits are not ready yet.'}
+        items={mergedItems}
         onCopyTreasuryAddress={handleCopyTreasuryAddress}
         onSwitchToSupportedTreasury={routeState.isPublic ? null : handleSwitchToSupportedTreasury}
         switchingTreasury={busyAction === 'switch-treasury'}
@@ -2285,8 +2356,15 @@ export default function App() {
             const finalApprovalCopy = getFinalApprovalCopy(item);
             const executionActivity = getExecutionActivityCopy(latestExecutionEventByItem.get(item.id));
             const purchaseAttemptCopy = getPurchaseAttemptCopy(item.latestPurchaseAttempt || item.latest_purchase_attempt);
+            const purchaseAttemptState = String(
+              item.latestPurchaseAttempt?.state
+                || item.latest_purchase_attempt?.state
+                || '',
+            ).toLowerCase();
             const railCopy = executionModeCopy;
             const canRunExecution = Boolean(item.execution?.readiness?.canQueueExecution);
+            const blockedByUnsupportedNetwork = item.execution?.readiness?.state === 'blocked_unsupported_network';
+            const waitingOnTreasuryFunds = purchaseAttemptState === 'awaiting_onchain_funds';
 
             return (
               <article key={item.id} className={`card ${isFocused ? 'card-focused' : ''}`}>
@@ -2380,6 +2458,39 @@ export default function App() {
                         {purchaseAttemptCopy.lines.map((line) => (
                           <p key={`${item.id}-attempt-${line}`} className="inline-note">{line}</p>
                         ))}
+                      </>
+                    )}
+                    {waitingOnTreasuryFunds && treasuryContext?.fundingAddress && (
+                      <>
+                        <p className="inline-note">
+                          Fund the treasury with real {treasuryContext?.treasuryAsset || 'crypto'} on {treasuryContext?.chainId || 'the configured network'}, then reconcile the deposit so this item can retry.
+                        </p>
+                        <div className="button-row button-row-compact">
+                          <button
+                            type="button"
+                            className="secondary"
+                            onClick={() => handleCopyTreasuryAddress(treasuryContext.fundingAddress)}
+                          >
+                            Copy treasury address
+                          </button>
+                        </div>
+                      </>
+                    )}
+                    {blockedByUnsupportedNetwork && (
+                      <>
+                        <p className="inline-note">
+                          This item is ready for policy and approval, but the treasury is on an unsupported execution network for the current live spend path.
+                        </p>
+                        <div className="button-row button-row-compact">
+                          <button
+                            type="button"
+                            className="secondary"
+                            onClick={handleSwitchToSupportedTreasury}
+                            disabled={busyAction === 'switch-treasury'}
+                          >
+                            {busyAction === 'switch-treasury' ? 'Switching treasury...' : 'Switch treasury to USDC / Base'}
+                          </button>
+                        </div>
                       </>
                     )}
                   </div>

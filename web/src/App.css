@@ -303,6 +303,16 @@ button.ghost.active {
   gap: 10px;
 }
 
+.action-steps {
+  display: grid;
+  gap: 8px;
+}
+
+.action-steps > span {
+  color: #9bb0c7;
+  font-size: 0.82rem;
+}
+
 .deposit-status,
 .notification-status {
   display: grid;
