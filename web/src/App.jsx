@@ -1089,7 +1089,6 @@ export default function App() {
   const [systemHealth, setSystemHealth] = useState(null);
   const [authRequired, setAuthRequired] = useState(() => !routeState.isPublic && !loadStoredSessionToken());
   const [pendingWalletSave, setPendingWalletSave] = useState(null);
-  const authPanelRef = useRef(null);
   const reconcilePanelRef = useRef(null);
   const importPanelRef = useRef(null);
   const visibilityCopy = useMemo(() => getVisibilityCopy(profile || {}), [profile]);
@@ -1743,7 +1742,9 @@ export default function App() {
   }
 
   function renderImportPanel({ guestMode = false } = {}) {
+    const clarificationQuestions = buildClarificationQuestions({ intakeMode, preview, profile });
     const saveRequiresWallet = guestMode && !walletConnected;
+    const showLinkIntake = guestMode || intakeMode === 'link';
     const confirmLabel = busyAction === 'wallet-auth'
       ? 'Connecting wallet...'
       : saveRequiresWallet
@@ -1772,27 +1773,29 @@ export default function App() {
               <p className="helper-copy">
                 {guestMode
                   ? 'The landing page is live intake now. You do not need to sign in before the first preview.'
-                  : 'Phase 1 is links-first. Screenshot intake is scaffolded toward Phase 2, but the primary story today is a clean product-link workflow and crypto-funded treasury.'}
+                  : 'Start from a real product link whenever you can. Screenshot intake stays available as a fallback when the listing URL is missing.'}
               </p>
             </div>
-            <div className="mode-grid intake-grid">
-              <button
-                type="button"
-                className={`mode-option ${intakeMode === 'link' ? 'mode-option-active' : ''}`}
-                onClick={() => handleIntakeModeChange('link')}
-              >
-                <span className="mode-title">Product link</span>
-                <span className="mode-copy">Primary path. Best when you have the listing URL.</span>
-              </button>
-              <button
-                type="button"
-                className={`mode-option ${intakeMode === 'screenshot' ? 'mode-option-active' : ''}`}
-                onClick={() => handleIntakeModeChange('screenshot')}
-              >
-                <span className="mode-title">Screenshot or image</span>
-                <span className="mode-copy">Phase 2 path. Scaffolded now so the product can grow into mobile capture cleanly.</span>
-              </button>
-            </div>
+            {!guestMode && (
+              <div className="mode-grid intake-grid">
+                <button
+                  type="button"
+                  className={`mode-option ${intakeMode === 'link' ? 'mode-option-active' : ''}`}
+                  onClick={() => handleIntakeModeChange('link')}
+                >
+                  <span className="mode-title">Product link</span>
+                  <span className="mode-copy">Best when you have the listing URL.</span>
+                </button>
+                <button
+                  type="button"
+                  className={`mode-option ${intakeMode === 'screenshot' ? 'mode-option-active' : ''}`}
+                  onClick={() => handleIntakeModeChange('screenshot')}
+                >
+                  <span className="mode-title">Screenshot</span>
+                  <span className="mode-copy">Fallback when the listing URL is unavailable.</span>
+                </button>
+              </div>
+            )}
           </div>
 
           {guestMode && (
@@ -1803,7 +1806,7 @@ export default function App() {
             </div>
           )}
 
-          {intakeMode === 'link' ? (
+          {showLinkIntake ? (
             <label>
               Product URL
               <input
@@ -1833,7 +1836,7 @@ export default function App() {
                       <span>{screenshotName || 'Image attached'}</span>
                     </div>
                     <h3>{form.variantNote || 'I will ask a few follow-ups before saving this.'}</h3>
-                    <p>Links are still the primary path. This screenshot flow keeps the assistant mobile-friendly when a link is unavailable.</p>
+                    <p>This keeps intake moving when a product link is unavailable.</p>
                   </div>
                 </article>
               )}
@@ -1843,7 +1846,7 @@ export default function App() {
           {!preview && (
             <button
               type="submit"
-              disabled={(intakeMode === 'link' ? !form.sourceUrl : !screenshotPreviewUrl) || busyAction === 'preview'}
+              disabled={(showLinkIntake ? !form.sourceUrl : !screenshotPreviewUrl) || busyAction === 'preview'}
             >
               {busyAction === 'preview' ? 'Scraping preview...' : 'Preview item'}
             </button>
@@ -2088,150 +2091,29 @@ export default function App() {
 
   if (authRequired) {
     return (
-      <div className="shell shell-auth shell-auth-landing">
-        <nav className="landing-nav">
-          <div className="brand-lockup">
-            <span className="brand-kicker">wishlist agent</span>
-            <strong>WANT!</strong>
-          </div>
-          <div className="landing-nav-links">
-            <button type="button" className="nav-link-button" onClick={handleJumpToImport}>Start</button>
-            <button type="button" className="nav-link-button" onClick={() => authPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>How it works</button>
-            <a className="nav-link-anchor" href={buildShareUrl(profile.shareSlug)}>Gift page</a>
-          </div>
-          <button
-            type="button"
-            className="nav-signin"
-            onClick={() => authPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-          >
-            Sign in
-          </button>
-        </nav>
-
-        <header className="hero hero-auth landing-hero">
-          <div className="hero-copy hero-copy-auth landing-copy">
-            <p className="eyebrow">Wishlist Agent</p>
-            <h1>Create your first WANT! flow.</h1>
-            <p className="auth-display">Paste the link. Tune the item. Sign in only when you are ready to save it.</p>
+      <div className="shell shell-auth">
+        <section className="landing-strip">
+          <div className="hero-copy">
+            <p className="eyebrow">WANT!</p>
+            <h1>Paste what you WANT!</h1>
             <p className="lede">
-              Drop in any product URL, let the shopper agent pull the title, merchant, and price, then answer the size and variant details. Base wallet sign-in only shows up after the first item is ready.
+              Start with the first product link. Preview the item, answer the fit questions, and connect a Base wallet only when you are ready to save the wishlist.
             </p>
-            <div className="hero-actions landing-actions">
-              <button type="button" onClick={handleJumpToImport}>
-                Paste link to get started
-              </button>
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => authPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-              >
-                See how it works
-              </button>
+            <div className="hero-actions">
+              <button type="button" onClick={handleJumpToImport}>Paste link to get started</button>
+              <a className="gift-link secondary-link" href={buildShareUrl(profile.shareSlug)}>
+                View gift page
+              </a>
             </div>
-            <div className="hero-pills landing-tags">
-              <span className="pill">Paste link first</span>
-              <span className="pill">Preview before login</span>
-              <span className="pill">Base identity, OWS treasury</span>
-            </div>
-            <p className="auth-inline-note">Public gifting stays open. Base proves the owner identity later. OWS keeps the treasury wallet and spend policy separate.</p>
-            {!hasInjectedWallet() && (
-              <p className="helper-copy">
-                No injected wallet was detected in this browser. Open the site with a Base-compatible wallet extension or embedded wallet browser first.
-              </p>
-            )}
+            <p className="helper-copy">
+              Base is only your sign-in. The treasury wallet stays separate and managed by OWS behind the dashboard.
+            </p>
           </div>
-          <div ref={authPanelRef} className="hero-card auth-proof auth-stage">
-            <div className="auth-stage-blueprint" aria-hidden="true">
-              <div className="stage-card stage-card-back" />
-              <div className="stage-card stage-card-mid" />
-              <div className="stage-card stage-card-front">
-                <span className="stage-chip">wishflow</span>
-                <strong>Paste. Tune. Save.</strong>
-                <p>No wallet wall up front. Just the first item, the fit questions, and the route.</p>
-              </div>
-              <div className="stage-orbit">
-                <span className="stage-orbit-ring" />
-                <span className="stage-orbit-ring stage-orbit-ring-alt" />
-                <span className="stage-orbit-core">W</span>
-              </div>
-            </div>
-            <div className="auth-proof-copy">
-              <p className="section-kicker">Login later</p>
-              <h2>One signature unlocks the private shopper dashboard after the first preview.</h2>
-              <p className="subtle-copy">
-                The login wallet is identity only. The treasury, policy, and execution rails stay in the managed OWS wallet behind it.
-              </p>
-            </div>
-            <div className="auth-proof-grid">
-              <div className="metric auth-proof-item">
-                <span>Required auth</span>
-                <strong>Base wallet</strong>
-              </div>
-              <div className="metric auth-proof-item">
-                <span>Treasury asset</span>
-                <strong>{profile.treasuryAsset || 'USDC'}</strong>
-              </div>
-              <div className="metric auth-proof-item">
-                <span>Treasury network</span>
-                <strong>eip155:8453</strong>
-              </div>
-              <div className="metric auth-proof-item">
-                <span>Wallet detected</span>
-                <strong>{hasInjectedWallet() ? 'Yes' : 'No'}</strong>
-              </div>
-            </div>
-          </div>
-        </header>
+        </section>
 
         {error && <div className="error-banner">{error}</div>}
 
         {renderImportPanel({ guestMode: true })}
-
-        <section className="landing-grid landing-grid-auth auth-steps">
-          <article className="info-card">
-            <span className="info-step">01</span>
-            <h3>Paste the first link</h3>
-            <p>Start from a real product URL so the agent can normalize the title, merchant, and price before anything is saved.</p>
-          </article>
-          <article className="info-card">
-            <span className="info-step">02</span>
-            <h3>Answer the fit details</h3>
-            <p>Confirm the size, color, variant, and reserve while the item is still just a preview.</p>
-          </article>
-          <article className="info-card">
-            <span className="info-step">03</span>
-            <h3>Then connect and save</h3>
-            <p>The wallet signature only appears after the first item is ready, so the flow feels like a product instead of a login wall.</p>
-          </article>
-        </section>
-
-        <section className="panel auth-panel">
-          <div className="panel-heading">
-            <div>
-              <p className="section-kicker">Why this still matters</p>
-              <h2>Login wallet in front. Managed treasury behind it.</h2>
-            </div>
-            <p className="subtle-copy">Your browser wallet signs the owner session. The OWS wallet stays scoped to treasury, policy, and execution so the agent never spends from your personal wallet directly.</p>
-          </div>
-          <div className="auth-panel-grid">
-            <div className="summary-chip">
-              <span>Identity</span>
-              <strong>Link preview -&gt; wallet signature -&gt; owner session</strong>
-            </div>
-            <div className="summary-chip">
-              <span>Treasury</span>
-              <strong>OWS wallet -&gt; managed spend rail</strong>
-            </div>
-            <div className="summary-chip">
-              <span>Public page</span>
-              <strong>Still open for gifting</strong>
-            </div>
-            <div className="summary-chip">
-              <span>Phase 1</span>
-              <strong>Crypto funding first</strong>
-            </div>
-          </div>
-        </section>
       </div>
     );
   }
@@ -2240,11 +2122,10 @@ export default function App() {
     <div className="shell shell-owner">
       <section className="landing-strip landing-strip-owner">
         <div className="hero-copy">
-          <p className="eyebrow">Phase 1</p>
-          <h1>Paste a link. Fund with crypto. Share a wishlist.</h1>
+          <p className="eyebrow">Owner dashboard</p>
+          <h1>Paste a link. Fund one treasury. Approve the cart.</h1>
           <p className="lede">
-            Wishlist Agent starts with a simple links-first flow: save the product you want, choose how the worker should buy,
-            and share a clean wishlist page that friends can fund with crypto.
+            Save the product you want, let the shopper prepare the route, and keep the final approval in your hands before money moves.
           </p>
           <div className="hero-actions">
             <button type="button" onClick={handleJumpToImport}>WANT!</button>
@@ -2274,8 +2155,8 @@ export default function App() {
 
       <header className="hero hero-owner">
         <div className="hero-copy">
-          <p className="eyebrow">OWS Hackathon • Track 1 + Track 2</p>
-          <h1>Wishlist Agent</h1>
+          <p className="eyebrow">Private owner view</p>
+          <h1>Your shopper dashboard</h1>
           <p className="lede">
             Fund one treasury wallet in {profile.treasuryAsset}. The active path is direct crypto funding. Then the shopper agent either follows your focus item or works the queue from highest priority down.
           </p>
@@ -2451,35 +2332,6 @@ export default function App() {
         </div>
       </section>
 
-      <section className="panel full-width roadmap-panel">
-        <div className="panel-heading">
-          <div>
-            <p className="section-kicker">Phase 2</p>
-            <h2>Where the assistant expands next</h2>
-          </div>
-          <p className="subtle-copy">
-            After the core links-first flow is solid, the product expands from simple intake into smarter capture and smarter price discovery. The funding story stays crypto-first now.
-          </p>
-        </div>
-        <div className="treasury-grid">
-          <article className="info-card">
-            <span className="info-step">A</span>
-            <h3>Screenshot intake</h3>
-            <p>Mobile shoppers should be able to drop in a screenshot, answer only the missing questions, and confirm the item without hunting for the link.</p>
-          </article>
-          <article className="info-card">
-            <span className="info-step">B</span>
-            <h3>Cross-site sale hunting</h3>
-            <p>The assistant should recognize the same item across merchants, compare live prices, and route the treasury toward the cheapest trustworthy option.</p>
-          </article>
-          <article className="info-card">
-            <span className="info-step">C</span>
-            <h3>Intentional roadmap</h3>
-            <p>Phase 1 proves the owner flow and giftable wishlist. Phase 2 expands capture quality and shopping intelligence without changing the crypto treasury model.</p>
-          </article>
-        </div>
-      </section>
-
       <main className="grid">
         <section className="panel">
           <div className="panel-heading">
@@ -2495,7 +2347,7 @@ export default function App() {
               <span>
                 {walletConnected
                   ? `This owner session is linked to ${shortenWalletAddress(profile.authWalletAddress)} on Base.`
-                  : 'Connect a Base wallet so this owner account persists across browsers and devices instead of staying a local guest session.'}
+                  : 'Connect a Base wallet so this owner account stays tied to you across browsers and devices.'}
               </span>
             </div>
             <div className="row">
@@ -2755,7 +2607,7 @@ export default function App() {
         )}
         {localScreenshotItems.length > 0 && (
           <div className="warning-banner">
-            Screenshot intake is scaffolded in the website UI. Local screenshot items are visible here, but the worker will ignore them until backend screenshot sync lands.
+            Local screenshot items are visible here, but the worker will ignore them until screenshot sync lands on the backend.
           </div>
         )}
         <div className="cards">
