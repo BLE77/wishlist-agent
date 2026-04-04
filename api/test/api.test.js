@@ -449,6 +449,60 @@ test('profile update persists public share settings and notification preferences
   assert.equal(response.body.notifications.channels.xmtp.enabled, true);
 });
 
+test('profile update re-provisions the wallet context when the treasury asset changes', async () => {
+  const storage = new MemoryStorage();
+  await storage.initialize();
+  await storage.upsertWalletContext('demo-user', {
+    userId: 'demo-user',
+    fundingAddress: 'rExistingFundingAddress',
+    owsWalletId: 'wallet-existing',
+    agentApiKeyId: 'key-existing',
+    chainId: 'xrpl:mainnet',
+    treasuryAsset: 'RLUSD',
+  });
+
+  let provisionCalls = 0;
+  const owsService = {
+    canProvision() {
+      return true;
+    },
+    buildSetupPlan() {
+      return {};
+    },
+    async provisionWalletContext({ profile, walletContext }) {
+      provisionCalls += 1;
+      assert.equal(profile.treasuryAsset, 'USDC');
+      assert.equal(walletContext.chainId, 'eip155:8453');
+      return {
+        walletContext: {
+          ...walletContext,
+          fundingAddress: '0xbasefundingready',
+          owsWalletId: 'wallet-base-ready',
+          agentApiKeyId: 'key-base-ready',
+          chainId: 'eip155:8453',
+          treasuryAsset: 'USDC',
+        },
+      };
+    },
+  };
+
+  const { app } = await createTestContext({ storage, owsService });
+  const response = await json(app, '/api/profile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      treasuryAsset: 'USDC',
+    }),
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(provisionCalls, 1);
+  assert.equal(response.body.walletContext.treasuryAsset, 'USDC');
+  assert.equal(response.body.walletContext.chainId, 'eip155:8453');
+  assert.equal(response.body.walletContext.fundingAddress, '0xbasefundingready');
+  assert.equal(response.body.walletProvisioned, true);
+});
+
 test('profile update maps legacy notification fields into structured notification preferences', async () => {
   const app = await createTestApp();
   const response = await json(app, '/api/profile', {

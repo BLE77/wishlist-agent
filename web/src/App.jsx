@@ -665,12 +665,22 @@ function getSpendRailCopy(treasuryContext, treasuryIntegration = null) {
   };
 }
 
-function TreasuryDepositCard({ treasuryContext, treasuryIntegration, headline, message, onCopyTreasuryAddress }) {
+function TreasuryDepositCard({
+  treasuryContext,
+  treasuryIntegration,
+  headline,
+  message,
+  onCopyTreasuryAddress,
+  onSwitchToSupportedTreasury = null,
+  switchingTreasury = false,
+}) {
   const treasuryAddress = treasuryContext?.fundingAddress || null;
   const chainId = treasuryContext?.chainId || 'network pending';
   const treasuryAsset = treasuryContext?.treasuryAsset || 'crypto';
   const depositReady = Boolean(treasuryAddress);
   const spendRailCopy = getSpendRailCopy(treasuryContext, treasuryIntegration);
+  const canSwitchToSupportedTreasury = treasuryIntegration?.executionState === 'blocked_unsupported_network'
+    && typeof onSwitchToSupportedTreasury === 'function';
 
   return (
     <section className="deposit-panel">
@@ -719,6 +729,15 @@ function TreasuryDepositCard({ treasuryContext, treasuryIntegration, headline, m
           >
             Copy treasury address
           </button>
+          {canSwitchToSupportedTreasury && (
+            <button
+              type="button"
+              onClick={onSwitchToSupportedTreasury}
+              disabled={switchingTreasury}
+            >
+              {switchingTreasury ? 'Switching treasury...' : 'Switch to USDC / Base'}
+            </button>
+          )}
           <p className="helper-copy">
             {treasuryAddress
               ? `Send ${treasuryAsset} directly to this treasury address. The worker reads the treasury balance, then evaluates the queue.`
@@ -1458,6 +1477,28 @@ export default function App() {
     }
   }
 
+  async function handleSwitchToSupportedTreasury() {
+    setError('');
+    setBusyAction('switch-treasury');
+
+    try {
+      await request('/api/profile', {
+        method: 'POST',
+        body: JSON.stringify({
+          treasuryAsset: 'USDC',
+          provisionWallet: true,
+        }),
+      });
+      setProfile((current) => ({ ...current, treasuryAsset: 'USDC' }));
+      setShareMessage('Treasury is switching to USDC on Base so live x402-compatible execution can be armed.');
+      await load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyAction('');
+    }
+  }
+
   if (!profile) return <div className="shell"><p>Loading Wishlist Agent...</p></div>;
 
   if (routeState.isPublic) {
@@ -1560,6 +1601,8 @@ export default function App() {
           ? 'This is the visible funding path. Copy the treasury address and send crypto directly into the wallet the agent spends from.'
           : 'This is the visible funding path, but the treasury wallet is still provisioning so deposits are not ready yet.'}
         onCopyTreasuryAddress={handleCopyTreasuryAddress}
+        onSwitchToSupportedTreasury={routeState.isPublic ? null : handleSwitchToSupportedTreasury}
+        switchingTreasury={busyAction === 'switch-treasury'}
       />
 
       <section className="panel full-width">

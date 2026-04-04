@@ -316,11 +316,15 @@ async function ensureProvisionedWalletContext({ storage, owsService, userId, for
     storage.getWalletContext(userId),
   ]);
 
+  const expectedTreasuryAsset = profile.treasuryAsset || walletContext.treasuryAsset || 'RLUSD';
+  const expectedChainId = deriveOwsChainId(expectedTreasuryAsset);
   const hasRealFundingAddress = Boolean(walletContext.fundingAddress && !walletContext.fundingAddress.includes('demo'));
   const hasRealWallet = Boolean(walletContext.owsWalletId && !walletContext.owsWalletId.includes('demo'));
   const hasRealKey = Boolean(walletContext.agentApiKeyId && !walletContext.agentApiKeyId.includes('demo'));
+  const chainMatches = !walletContext.chainId || walletContext.chainId === expectedChainId;
+  const assetMatches = !walletContext.treasuryAsset || walletContext.treasuryAsset === expectedTreasuryAsset;
 
-  if (!force && hasRealFundingAddress && hasRealWallet && hasRealKey) {
+  if (!force && hasRealFundingAddress && hasRealWallet && hasRealKey && chainMatches && assetMatches) {
     return {
       profile,
       walletContext,
@@ -1199,7 +1203,9 @@ export async function createApp({
       profile = await storage.upsertProfile(userId, profilePatch);
     }
 
-    if (profilePatch.treasuryAsset && profilePatch.treasuryAsset !== currentProfile.treasuryAsset) {
+    const treasuryAssetChanged = Boolean(profilePatch.treasuryAsset && profilePatch.treasuryAsset !== currentProfile.treasuryAsset);
+
+    if (treasuryAssetChanged) {
       await storage.upsertWalletContext(userId, {
         treasuryAsset: profilePatch.treasuryAsset,
         chainId: deriveOwsChainId(profilePatch.treasuryAsset),
@@ -1208,7 +1214,12 @@ export async function createApp({
 
     const shouldProvisionWallet = body.provisionWallet !== false;
     const ensured = shouldProvisionWallet
-      ? await ensureProvisionedWalletContext({ storage, owsService, userId })
+      ? await ensureProvisionedWalletContext({
+        storage,
+        owsService,
+        userId,
+        force: treasuryAssetChanged,
+      })
       : {
         profile,
         walletContext: await storage.getWalletContext(userId),
@@ -1404,7 +1415,9 @@ export async function createApp({
     }
     const nextProfile = await storage.upsertProfile(userId, patch);
 
-    if (patch.treasuryAsset && patch.treasuryAsset !== currentProfile.treasuryAsset) {
+    const treasuryAssetChanged = Boolean(patch.treasuryAsset && patch.treasuryAsset !== currentProfile.treasuryAsset);
+
+    if (treasuryAssetChanged) {
       await storage.upsertWalletContext(userId, {
         treasuryAsset: patch.treasuryAsset,
         chainId: deriveOwsChainId(patch.treasuryAsset),
@@ -1421,11 +1434,12 @@ export async function createApp({
     );
 
     const refreshedWalletContext = await storage.getWalletContext(userId);
-    const ensured = patch.provisionWallet
+    const ensured = patch.provisionWallet || treasuryAssetChanged
       ? await ensureProvisionedWalletContext({
         storage,
         owsService,
         userId,
+        force: treasuryAssetChanged,
       })
       : { walletContext: refreshedWalletContext, provisioned: false, alreadyProvisioned: false };
 
