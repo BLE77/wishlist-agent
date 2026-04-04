@@ -1757,7 +1757,7 @@ export default function App() {
         <div className="panel-heading">
           <div>
             <p className="section-kicker">{guestMode ? 'Start here' : 'Import flow'}</p>
-            <h2>{guestMode ? 'Copy link to start a wish list' : 'Preview, then confirm'}</h2>
+            <h2>{guestMode ? 'Paste link to get started' : 'Preview, then confirm'}</h2>
           </div>
           <p className="subtle-copy">
             {guestMode
@@ -1768,7 +1768,7 @@ export default function App() {
         <form className="stack" onSubmit={preview ? handleConfirmImport : handlePreview}>
           <div className="intake-header">
             <div>
-              <strong>{guestMode ? 'Copy link to start a wish list' : 'Start with a product link'}</strong>
+              <strong>{guestMode ? 'Paste link to get started' : 'Start with a product link'}</strong>
               <p className="helper-copy">
                 {guestMode
                   ? 'The landing page is live intake now. You do not need to sign in before the first preview.'
@@ -2088,36 +2088,78 @@ export default function App() {
 
   if (authRequired) {
     return (
-      <div className="shell shell-auth">
-        <header className="hero hero-auth">
-          <div className="hero-copy hero-copy-auth">
+      <div className="shell shell-auth shell-auth-landing">
+        <nav className="landing-nav">
+          <div className="brand-lockup">
+            <span className="brand-kicker">wishlist agent</span>
+            <strong>WANT!</strong>
+          </div>
+          <div className="landing-nav-links">
+            <button type="button" className="nav-link-button" onClick={handleJumpToImport}>Start</button>
+            <button type="button" className="nav-link-button" onClick={() => authPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>How it works</button>
+            <a className="nav-link-anchor" href={buildShareUrl(profile.shareSlug)}>Gift page</a>
+          </div>
+          <button
+            type="button"
+            className="nav-signin"
+            onClick={() => authPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+          >
+            Sign in
+          </button>
+        </nav>
+
+        <header className="hero hero-auth landing-hero">
+          <div className="hero-copy hero-copy-auth landing-copy">
             <p className="eyebrow">Wishlist Agent</p>
-            <h1>WANT!</h1>
-            <p className="auth-display">A crypto-funded personal shopper for the things you actually want.</p>
+            <h1>Create your first WANT! flow.</h1>
+            <p className="auth-display">Paste the link. Tune the item. Sign in only when you are ready to save it.</p>
             <p className="lede">
-              Start the wishlist with the first product link. Preview it, answer the size and variant questions, and only then sign with Base to save the wishlist and unlock the private shopper dashboard.
+              Drop in any product URL, let the shopper agent pull the title, merchant, and price, then answer the size and variant details. Base wallet sign-in only shows up after the first item is ready.
             </p>
-            <div className="hero-actions">
+            <div className="hero-actions landing-actions">
               <button type="button" onClick={handleJumpToImport}>
-                Copy link to start a wish list
+                Paste link to get started
               </button>
-              <a className="gift-link secondary-link" href={buildShareUrl(profile.shareSlug)}>
-                View gift page
-              </a>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => authPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+              >
+                See how it works
+              </button>
             </div>
-            <p className="auth-inline-note">Base proves the owner identity later. OWS still keeps the treasury wallet and spend policy separate.</p>
+            <div className="hero-pills landing-tags">
+              <span className="pill">Paste link first</span>
+              <span className="pill">Preview before login</span>
+              <span className="pill">Base identity, OWS treasury</span>
+            </div>
+            <p className="auth-inline-note">Public gifting stays open. Base proves the owner identity later. OWS keeps the treasury wallet and spend policy separate.</p>
             {!hasInjectedWallet() && (
               <p className="helper-copy">
                 No injected wallet was detected in this browser. Open the site with a Base-compatible wallet extension or embedded wallet browser first.
               </p>
             )}
           </div>
-          <div ref={authPanelRef} className="hero-card auth-proof">
+          <div ref={authPanelRef} className="hero-card auth-proof auth-stage">
+            <div className="auth-stage-blueprint" aria-hidden="true">
+              <div className="stage-card stage-card-back" />
+              <div className="stage-card stage-card-mid" />
+              <div className="stage-card stage-card-front">
+                <span className="stage-chip">wishflow</span>
+                <strong>Paste. Tune. Save.</strong>
+                <p>No wallet wall up front. Just the first item, the fit questions, and the route.</p>
+              </div>
+              <div className="stage-orbit">
+                <span className="stage-orbit-ring" />
+                <span className="stage-orbit-ring stage-orbit-ring-alt" />
+                <span className="stage-orbit-core">W</span>
+              </div>
+            </div>
             <div className="auth-proof-copy">
               <p className="section-kicker">Login later</p>
-              <h2>Preview the first item first. Sign in when you are ready to save it.</h2>
+              <h2>One signature unlocks the private shopper dashboard after the first preview.</h2>
               <p className="subtle-copy">
-                Public gifting stays open. Only the owner controls, treasury settings, and policy tools sit behind wallet sign-in.
+                The login wallet is identity only. The treasury, policy, and execution rails stay in the managed OWS wallet behind it.
               </p>
             </div>
             <div className="auth-proof-grid">
