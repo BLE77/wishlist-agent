@@ -191,6 +191,55 @@ function buildPolicyDocument({ policyId, chainId, expiresAt }) {
   return policy;
 }
 
+function classifyWalletSecret(secret = '') {
+  const trimmed = String(secret || '').trim();
+  if (!trimmed) return null;
+  const mnemonicWords = trimmed.split(/\s+/).filter(Boolean);
+  if (mnemonicWords.length >= 12 && mnemonicWords.length <= 24) {
+    return 'mnemonic';
+  }
+
+  if (/^(0x)?[a-fA-F0-9]{32,}$/.test(trimmed)) {
+    return 'private_key';
+  }
+
+  return null;
+}
+
+function shellEscapeArg(value = '') {
+  return `'${String(value).replace(/'/g, `'\"'\"'`)}'`;
+}
+
+function normalizeCliText(value = '') {
+  return String(value || '')
+    .replace(/\r/g, '\n')
+    .replace(/\u001b\[[0-9;]*[A-Za-z]/g, '')
+    .replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, '');
+}
+
+function extractWalletSecret(stdout = '') {
+  const lines = normalizeCliText(stdout)
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const candidate = lines[index];
+    const kind = classifyWalletSecret(candidate);
+    if (kind) {
+      return {
+        secret: candidate,
+        kind,
+      };
+    }
+  }
+
+  return {
+    secret: null,
+    kind: null,
+  };
+}
+
 export class OwsService {
   constructor({
     env = process.env,
@@ -286,6 +335,40 @@ export class OwsService {
       stdout: result.stdout || '',
       stderr: result.stderr || '',
       error: result.error || null,
+    };
+  }
+
+  executeInteractiveCli(args) {
+    const cliPath = this.getCliPath();
+    const linuxResult = spawnSync('script', [
+      '-q',
+      '-c',
+      [cliPath, ...args].map(shellEscapeArg).join(' '),
+      '/dev/null',
+    ], {
+      encoding: 'utf8',
+      env: this.env,
+    });
+
+    if (!linuxResult.error && linuxResult.status === 0) {
+      return {
+        status: linuxResult.status ?? 1,
+        stdout: linuxResult.stdout || '',
+        stderr: linuxResult.stderr || '',
+        error: null,
+      };
+    }
+
+    const bsdResult = spawnSync('script', ['-q', '/dev/null', cliPath, ...args], {
+      encoding: 'utf8',
+      env: this.env,
+    });
+
+    return {
+      status: bsdResult.status ?? linuxResult.status ?? 1,
+      stdout: bsdResult.stdout || linuxResult.stdout || '',
+      stderr: bsdResult.stderr || linuxResult.stderr || '',
+      error: bsdResult.error || linuxResult.error || null,
     };
   }
 
@@ -519,6 +602,28 @@ export class OwsService {
     };
   }
 
+  exportWalletSecret(walletName) {
+    let result = this.executeCli(['wallet', 'export', '--wallet', walletName]);
+    const requiresInteractiveTerminal = String(result.stderr || result.stdout || '')
+      .toLowerCase()
+      .includes('requires an interactive terminal');
+
+    if (result.status !== 0 && requiresInteractiveTerminal) {
+      result = this.executeInteractiveCli(['wallet', 'export', '--wallet', walletName]);
+    }
+
+    if (result.status !== 0) {
+      throw new Error(result.stderr || `Unable to export OWS wallet secret for ${walletName}`);
+    }
+
+    const { secret, kind } = extractWalletSecret(result.stdout);
+    if (!secret || !kind) {
+      throw new Error(`OWS wallet export for ${walletName} returned an empty secret`);
+    }
+
+    return { secret, kind };
+  }
+
   async provisionWalletContext({ profile, walletContext }) {
     if (!this.canProvision(profile)) {
       throw new Error('OWS live provisioning is not available in the current environment');
@@ -565,6 +670,7 @@ export class OwsService {
       policyId,
       agentKeyName,
     });
+    const walletSecret = this.exportWalletSecret(walletName);
 
     return {
       walletContext: {
@@ -576,6 +682,8 @@ export class OwsService {
         walletName,
         agentKeyName,
         agentTokenPath: agentKey.tokenPath,
+        walletSecret: walletSecret.secret,
+        walletSecretKind: walletSecret.kind,
         fundingAddress,
         provisionedAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),

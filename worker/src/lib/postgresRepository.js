@@ -66,6 +66,8 @@ function fromWalletContextRow(row) {
         owsWalletId: row.ows_wallet_id,
         agentApiKeyId: row.agent_api_key_id,
         walletName: row.wallet_name,
+        walletSecret: row.wallet_secret,
+        walletSecretKind: row.wallet_secret_kind,
         fundingAddress: row.funding_address,
         chainId: row.chain_id,
         treasuryAsset: row.treasury_asset,

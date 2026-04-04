@@ -535,6 +535,49 @@ function buildExecutionSummary({ item, walletContext = {} }) {
   };
 }
 
+function serializeWalletContextResponse(walletContext = {}, { includeIdentifiers = true } = {}) {
+  const serialized = {
+    fundingAddress: walletContext.fundingAddress ?? null,
+    chainId: walletContext.chainId ?? null,
+    treasuryAsset: walletContext.treasuryAsset ?? null,
+    lastKnownBalance: Number(walletContext.lastKnownBalance ?? 0),
+    availableBalance: Number(walletContext.availableBalance ?? 0),
+    lastSyncedAt: walletContext.lastSyncedAt ?? null,
+    provisionedAt: walletContext.provisionedAt ?? null,
+    createdAt: walletContext.createdAt ?? null,
+    updatedAt: walletContext.updatedAt ?? null,
+  };
+
+  if (includeIdentifiers) {
+    serialized.userId = walletContext.userId ?? null;
+    serialized.owsWalletId = walletContext.owsWalletId ?? null;
+    serialized.owsPolicyId = walletContext.owsPolicyId ?? null;
+    serialized.agentApiKeyId = walletContext.agentApiKeyId ?? null;
+    serialized.walletName = walletContext.walletName ?? null;
+    serialized.agentKeyName = walletContext.agentKeyName ?? null;
+  }
+
+  return serialized;
+}
+
+function serializeOwsSetupPlan(plan = {}, { includeTokenPath = true } = {}) {
+  if (!plan || typeof plan !== 'object') {
+    return plan;
+  }
+
+  if (includeTokenPath || !plan.agentKey || typeof plan.agentKey !== 'object') {
+    return plan;
+  }
+
+  return {
+    ...plan,
+    agentKey: {
+      ...plan.agentKey,
+      tokenPath: null,
+    },
+  };
+}
+
 function serializeItemResponse({ item, profile, walletContext }) {
   const serialized = serializeWishlistItem({ item, profile });
   return {
@@ -753,7 +796,7 @@ async function reconcileTreasuryFunding({
         reconciled: false,
         reason: 'balance_decreased',
         balanceDelta,
-        walletContext: nextWalletContext,
+        walletContext: serializeWalletContextResponse(nextWalletContext),
       },
     };
   }
@@ -850,7 +893,7 @@ async function reconcileTreasuryFunding({
     body: {
       reconciled: balanceDelta > 0,
       balanceDelta,
-      walletContext: nextWalletContext,
+      walletContext: serializeWalletContextResponse(nextWalletContext),
       fundingEvent,
       fundingIntentId: fundingIntent?.id || null,
       item: updatedItem ? serializeItemResponse({ item: updatedItem, profile: ensured.profile, walletContext: nextWalletContext }) : null,
@@ -1035,10 +1078,10 @@ export async function createApp({
       firecrawlConfigured: Boolean(process.env.FIRECRAWL_API_KEY),
       sourceTypes: Object.values(SOURCE_TYPES),
       purchaseModes: Object.values(PURCHASE_MODES),
-      walletContext,
+      walletContext: serializeWalletContextResponse(walletContext, { includeIdentifiers: false }),
       notifications: integrations.notifications,
       integrations,
-      ows: owsService.buildSetupPlan({ profile, walletContext }),
+      ows: serializeOwsSetupPlan(owsService.buildSetupPlan({ profile, walletContext }), { includeTokenPath: false }),
     });
   });
 
@@ -1053,7 +1096,7 @@ export async function createApp({
       isDefaultUser: userId === defaultUserId,
       session,
       profile: serializeProfileResponse(profile, env),
-      walletContext,
+      walletContext: serializeWalletContextResponse(walletContext),
       notifications: buildNotificationStatus({
         preferences: profile.notificationPreferences || {},
         env,
@@ -1155,7 +1198,7 @@ export async function createApp({
         authorization: `Bearer ${session.token}`,
       },
       profile: serializeProfileResponse(ensured.profile, env),
-      walletContext: ensured.walletContext,
+      walletContext: serializeWalletContextResponse(ensured.walletContext),
       notifications: buildNotificationStatus({
         preferences: ensured.profile.notificationPreferences || {},
         env,
@@ -1246,7 +1289,7 @@ export async function createApp({
     return c.json({
       fundingStrategy: 'crypto_first',
       provisioned: result.provisioned,
-      walletContext: result.walletContext,
+      walletContext: serializeWalletContextResponse(result.walletContext),
       ows: owsService.buildSetupPlan({
         profile: result.profile,
         walletContext: result.walletContext,
@@ -1344,7 +1387,7 @@ export async function createApp({
 
     return c.json({
       ...serializeProfileResponse(nextProfile, env),
-      walletContext: ensured.walletContext,
+      walletContext: serializeWalletContextResponse(ensured.walletContext),
       walletProvisioned: Boolean(ensured.provisioned || ensured.alreadyProvisioned),
     });
   });
@@ -1792,6 +1835,16 @@ export async function createApp({
     ]);
 
     if (!item) return c.json({ error: 'Item not found' }, 404);
+    const availableBalance = Number(walletContext.availableBalance || 0);
+    if (availableBalance < amount) {
+      return c.json({
+        error: 'Not enough treasury balance is available to reserve this amount',
+        reason: 'insufficient_treasury_balance',
+        availableBalance,
+        requestedAmount: amount,
+        treasuryAsset: walletContext.treasuryAsset,
+      }, 409);
+    }
 
     const updatedItem = await storage.updateWishlistItem(userId, id, {
       fundedAmount: Number(item.fundedAmount || 0) + amount,
@@ -1800,8 +1853,8 @@ export async function createApp({
     });
 
     await storage.upsertWalletContext(userId, {
-      lastKnownBalance: Number(walletContext.lastKnownBalance || 0) + amount,
-      availableBalance: Number(walletContext.availableBalance || 0) + amount,
+      lastKnownBalance: Number(walletContext.lastKnownBalance || 0),
+      availableBalance: Number((availableBalance - amount).toFixed(6)),
       lastSyncedAt: new Date().toISOString(),
     });
 
@@ -1809,14 +1862,15 @@ export async function createApp({
       id: randomUUID(),
       userId,
       itemId: id,
-      type: 'manual_credit',
+      type: 'reserve',
       amount,
       asset: walletContext.treasuryAsset,
       txHash: null,
-      provider: 'manual',
+      provider: 'treasury',
       externalRef: null,
       metadataJson: {
         reservedForItemId: id,
+        source: 'treasury_balance',
       },
       createdAt: new Date().toISOString(),
     });
@@ -1838,7 +1892,7 @@ export async function createApp({
         userId,
         itemId: id,
         eventType: 'funded',
-        detail: `Added $${amount.toFixed(2)} in ${walletContext.treasuryAsset} to the user treasury and reserved it for ${item.normalizedTitle}`,
+        detail: `Reserved $${amount.toFixed(2)} in ${walletContext.treasuryAsset} from the treasury for ${item.normalizedTitle}`,
       }),
     );
 

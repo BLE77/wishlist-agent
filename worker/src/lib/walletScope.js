@@ -13,6 +13,8 @@ export function resolveWalletScope({ profile = {}, walletContext = {} } = {}) {
   const owsWalletId = normalizeValue(walletContext.owsWalletId ?? profile.owsWalletId);
   const agentApiKeyId = normalizeValue(walletContext.agentApiKeyId);
   const walletName = normalizeValue(walletContext.walletName);
+  const walletSecret = normalizeValue(walletContext.walletSecret);
+  const walletSecretKind = normalizeValue(walletContext.walletSecretKind);
   const fundingAddress = normalizeValue(walletContext.fundingAddress);
   const chainId = normalizeValue(walletContext.chainId);
   const treasuryAsset = normalizeAsset(walletContext.treasuryAsset ?? profile.treasuryAsset);
@@ -30,6 +32,8 @@ export function resolveWalletScope({ profile = {}, walletContext = {} } = {}) {
     owsWalletId,
     agentApiKeyId,
     walletName,
+    walletSecret,
+    walletSecretKind,
     fundingAddress,
     chainId,
     treasuryAsset,
@@ -62,6 +66,7 @@ export function summarizeWalletScope(walletScope = {}) {
     owsWalletId: walletScope.owsWalletId ?? null,
     agentApiKeyId: walletScope.agentApiKeyId ?? null,
     walletName: walletScope.walletName ?? null,
+    walletSecretKind: walletScope.walletSecretKind ?? null,
     fundingAddress: walletScope.fundingAddress ?? null,
     chainId: walletScope.chainId ?? null,
     treasuryAsset: walletScope.treasuryAsset ?? null,

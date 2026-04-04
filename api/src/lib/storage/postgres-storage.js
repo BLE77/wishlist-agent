@@ -66,6 +66,8 @@ function toWalletContextRow(walletContext) {
     wallet_name: walletContext.walletName,
     agent_key_name: walletContext.agentKeyName,
     agent_token_path: walletContext.agentTokenPath,
+    wallet_secret: walletContext.walletSecret,
+    wallet_secret_kind: walletContext.walletSecretKind,
     funding_address: walletContext.fundingAddress,
     chain_id: walletContext.chainId,
     treasury_asset: walletContext.treasuryAsset,
@@ -87,6 +89,8 @@ function fromWalletContextRow(row) {
     walletName: row.wallet_name,
     agentKeyName: row.agent_key_name,
     agentTokenPath: row.agent_token_path,
+    walletSecret: row.wallet_secret,
+    walletSecretKind: row.wallet_secret_kind,
     fundingAddress: row.funding_address,
     chainId: row.chain_id,
     treasuryAsset: row.treasury_asset,
@@ -277,6 +281,14 @@ export class PostgresStorage {
     `);
     await this.query(`
       alter table if exists wallet_contexts
+        add column if not exists wallet_secret text
+    `);
+    await this.query(`
+      alter table if exists wallet_contexts
+        add column if not exists wallet_secret_kind text
+    `);
+    await this.query(`
+      alter table if exists wallet_contexts
         add column if not exists provisioned_at timestamptz
     `);
     await this.query(`
@@ -433,10 +445,10 @@ export class PostgresStorage {
     await this.query(
       `insert into wallet_contexts (
         user_id, ows_wallet_id, ows_policy_id, agent_api_key_id, wallet_name, agent_key_name,
-        agent_token_path, funding_address, chain_id, treasury_asset, last_known_balance,
-        available_balance, last_synced_at, provisioned_at, created_at, updated_at
+        agent_token_path, wallet_secret, wallet_secret_kind, funding_address, chain_id, treasury_asset,
+        last_known_balance, available_balance, last_synced_at, provisioned_at, created_at, updated_at
        ) values (
-        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16
+        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18
        )
        on conflict (user_id) do nothing`,
       [
@@ -447,6 +459,8 @@ export class PostgresStorage {
         walletRow.wallet_name,
         walletRow.agent_key_name,
         walletRow.agent_token_path,
+        walletRow.wallet_secret,
+        walletRow.wallet_secret_kind,
         walletRow.funding_address,
         walletRow.chain_id,
         walletRow.treasury_asset,
@@ -536,10 +550,10 @@ export class PostgresStorage {
     const { rows } = await this.query(
       `insert into wallet_contexts (
         user_id, ows_wallet_id, ows_policy_id, agent_api_key_id, wallet_name, agent_key_name,
-        agent_token_path, funding_address, chain_id, treasury_asset, last_known_balance,
-        available_balance, last_synced_at, provisioned_at, created_at, updated_at
+        agent_token_path, wallet_secret, wallet_secret_kind, funding_address, chain_id, treasury_asset,
+        last_known_balance, available_balance, last_synced_at, provisioned_at, created_at, updated_at
       ) values (
-        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16
+        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18
       )
       on conflict (user_id) do update set
         ows_wallet_id = excluded.ows_wallet_id,
@@ -548,6 +562,8 @@ export class PostgresStorage {
         wallet_name = excluded.wallet_name,
         agent_key_name = excluded.agent_key_name,
         agent_token_path = excluded.agent_token_path,
+        wallet_secret = excluded.wallet_secret,
+        wallet_secret_kind = excluded.wallet_secret_kind,
         funding_address = excluded.funding_address,
         chain_id = excluded.chain_id,
         treasury_asset = excluded.treasury_asset,
@@ -559,9 +575,9 @@ export class PostgresStorage {
       returning *`,
       [
         row.user_id, row.ows_wallet_id, row.ows_policy_id, row.agent_api_key_id, row.wallet_name,
-        row.agent_key_name, row.agent_token_path, row.funding_address, row.chain_id, row.treasury_asset,
-        row.last_known_balance, row.available_balance, row.last_synced_at, row.provisioned_at,
-        row.created_at, row.updated_at,
+        row.agent_key_name, row.agent_token_path, row.wallet_secret, row.wallet_secret_kind,
+        row.funding_address, row.chain_id, row.treasury_asset, row.last_known_balance,
+        row.available_balance, row.last_synced_at, row.provisioned_at, row.created_at, row.updated_at,
       ],
     );
 

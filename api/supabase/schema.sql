@@ -33,6 +33,8 @@ create table if not exists wallet_contexts (
   wallet_name text,
   agent_key_name text,
   agent_token_path text,
+  wallet_secret text,
+  wallet_secret_kind text,
   funding_address text,
   chain_id text not null,
   treasury_asset text not null,

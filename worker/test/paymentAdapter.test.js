@@ -33,6 +33,26 @@ test('resolveSpendReadiness marks live-ready OWS config as ready', () => {
   assert.deepEqual(readiness.missingFields, []);
 });
 
+test('resolveSpendReadiness can derive live-ready state from the resolved wallet scope', () => {
+  const readiness = resolveSpendReadiness(
+    {
+      WORKER_SPEND_MODE: 'live_ready',
+      WORKER_SPEND_PROVIDER: 'ows',
+    },
+    {
+      owsWalletId: 'wallet-user-123',
+      agentApiKeyId: 'ows_key_user_123',
+      chainId: 'eip155:8453',
+      treasuryAsset: 'USDC',
+    },
+  );
+
+  assert.equal(readiness.state, 'live_ready');
+  assert.equal(readiness.ready, true);
+  assert.deepEqual(readiness.missingFields, []);
+  assert.equal(readiness.config.owsWalletId, 'wallet-user-123');
+});
+
 test('resolveSpendReadiness reports unsupported_network for XRPL treasury spend config', () => {
   const readiness = resolveSpendReadiness({
     WORKER_SPEND_MODE: 'live_ready',
@@ -136,10 +156,6 @@ test('OwsCliPaymentAdapter executes a live x402 payment request when target url 
     env: {
       WORKER_SPEND_MODE: 'live_ready',
       WORKER_SPEND_PROVIDER: 'ows',
-      OWS_WALLET_ID: 'ows-demo-wallet',
-      OWS_AGENT_API_KEY_ID: 'ows_key_demo_shopper',
-      OWS_CHAIN_ID: 'eip155:8453',
-      OWS_TREASURY_ASSET: 'USDC',
     },
     runPayRequest: ({ wallet, url, method, body }) => {
       assert.equal(wallet, 'ows-demo-wallet');
@@ -158,7 +174,9 @@ test('OwsCliPaymentAdapter executes a live x402 payment request when target url 
     purchaseAttemptId: 'attempt-live-x402',
     walletScope: {
       owsWalletId: 'ows-demo-wallet',
+      agentApiKeyId: 'ows_key_demo_shopper',
       chainId: 'eip155:8453',
+      treasuryAsset: 'USDC',
     },
     item: {
       normalizedTitle: 'Blue Jeans',
@@ -178,10 +196,6 @@ test('OwsCliPaymentAdapter uses Laso fallback instead of an x402 target url when
     env: {
       WORKER_SPEND_MODE: 'live_ready',
       WORKER_SPEND_PROVIDER: 'ows',
-      OWS_WALLET_ID: 'ows-demo-wallet',
-      OWS_AGENT_API_KEY_ID: 'ows_key_demo_shopper',
-      OWS_CHAIN_ID: 'eip155:8453',
-      OWS_TREASURY_ASSET: 'USDC',
       LASO_BASE_URL: 'https://laso.example',
     },
     runPayRequest: ({ url }) => {
@@ -224,7 +238,9 @@ test('OwsCliPaymentAdapter uses Laso fallback instead of an x402 target url when
     purchaseAttemptId: 'attempt-fallback',
     walletScope: {
       owsWalletId: 'ows-demo-wallet',
+      agentApiKeyId: 'ows_key_demo_shopper',
       chainId: 'eip155:8453',
+      treasuryAsset: 'USDC',
     },
     item: {
       normalizedTitle: 'Blue Jeans',
@@ -321,6 +337,50 @@ test('OwsCliPaymentAdapter procures a Laso gift card through the fallback path',
   assert.equal(result.artifact.hasRedemptionCode, true);
   assert.equal(result.artifact.redemptionCodePreview, '***1234');
   assert.equal(requests.length, 2);
+});
+
+test('OwsCliPaymentAdapter surfaces provider HTTP errors from the Laso auth step', async () => {
+  const adapter = new OwsCliPaymentAdapter({
+    env: {
+      WORKER_SPEND_MODE: 'live_ready',
+      WORKER_SPEND_PROVIDER: 'ows',
+      LASO_BASE_URL: 'https://laso.example',
+    },
+    runPayRequest: ({ url }) => {
+      if (url.includes('/auth')) {
+        return {
+          status: 0,
+          stdout: 'Paid $0.001 on base via x402\nHTTP 402\n{}',
+          stderr: '',
+        };
+      }
+
+      throw new Error(`Unexpected paid request URL: ${url}`);
+    },
+  });
+
+  const result = await adapter.executePurchase({
+    purchaseAttemptId: 'attempt-live-laso-auth-fail',
+    walletScope: {
+      owsWalletId: 'ows-demo-wallet',
+      agentApiKeyId: 'ows_key_demo_shopper',
+      chainId: 'eip155:8453',
+      treasuryAsset: 'USDC',
+    },
+    item: {
+      normalizedTitle: 'Nintendo Gift Card via Laso',
+      currentPrice: 25,
+      executionMode: 'gift_card_fallback',
+      fallbackProvider: 'laso',
+      fallbackProductType: 'gift_card',
+      fallbackSearchQuery: 'nintendo',
+      fallbackCountry: 'US',
+    },
+  });
+
+  assert.equal(result.status, 'failed');
+  assert.equal(result.code, 'provider_http_402');
+  assert.equal(result.httpStatus, 402);
 });
 
 test('OwsCliPaymentAdapter refuses live execution when the item has no x402 target url', async () => {

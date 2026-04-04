@@ -120,6 +120,8 @@ export function createDefaultWalletContext(userId = DEMO_USER_ID, treasuryAsset 
     walletName: defaultWalletName(userId),
     agentKeyName: `${sanitizeIdSegment(userId)}-shopper-agent`,
     agentTokenPath: null,
+    walletSecret: null,
+    walletSecretKind: null,
     fundingAddress: defaultFundingAddress(userId),
     chainId: treasuryAsset === 'USDC' ? 'eip155:8453' : 'xrpl:mainnet',
     treasuryAsset,

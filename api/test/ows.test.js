@@ -121,6 +121,11 @@ test('live provisioning reuses a generic EVM address for Base treasuries when th
       ].join('\n'),
       stderr: '',
     }],
+    ['wallet export --wallet alice-treasury', {
+      status: 0,
+      stdout: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about\n',
+      stderr: '',
+    }],
     ['policy list', { status: 0, stdout: 'ID: alice-treasury-policy\nName: Treasury Policy\n' }],
     ['key list', { status: 0, stdout: 'ID: key-1\nName: alice-shopper-agent\n' }],
   ]);
@@ -162,4 +167,5 @@ test('live provisioning reuses a generic EVM address for Base treasuries when th
   });
 
   assert.equal(result.walletContext.fundingAddress, '0xabc123');
+  assert.equal(result.walletContext.walletSecretKind, 'mnemonic');
 });

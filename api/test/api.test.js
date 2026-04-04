@@ -136,6 +136,17 @@ test('confirm/save accepts explicit answers and stores an active screenshot-sour
   assert.deepEqual(saved.body.missingFields, []);
   assert.equal(saved.body.confidenceScore, 0.85);
 
+  const deposit = await json(app, '/api/treasury/reconcile', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-demo-user-id': 'demo-user',
+    },
+    body: JSON.stringify({ amount: 125 }),
+  });
+
+  assert.equal(deposit.status, 201);
+
   const funded = await json(app, `/api/wishlist/items/${saved.body.id}/fund`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -149,6 +160,57 @@ test('confirm/save accepts explicit answers and stores an active screenshot-sour
   assert.equal(items.status, 200);
   assert.equal(items.body.length, 1);
   assert.equal(items.body[0].sourceType, SOURCE_TYPES.SCREENSHOT);
+});
+
+test('fund reserves existing treasury balance instead of minting new wallet funds', async () => {
+  const app = await createTestApp();
+  const saved = await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+      size: '34',
+      color: 'Blue',
+      confirmAnswers: true,
+      maxPrice: 90,
+      fundingGoal: 88,
+    }),
+  });
+
+  const insufficient = await json(app, `/api/wishlist/items/${saved.body.id}/fund`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ amount: 50 }),
+  });
+
+  assert.equal(insufficient.status, 409);
+  assert.equal(insufficient.body.reason, 'insufficient_treasury_balance');
+
+  const deposit = await json(app, '/api/treasury/reconcile', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-demo-user-id': 'demo-user',
+    },
+    body: JSON.stringify({ amount: 100 }),
+  });
+
+  assert.equal(deposit.status, 201);
+  assert.equal(deposit.body.walletContext.availableBalance, 100);
+
+  const funded = await json(app, `/api/wishlist/items/${saved.body.id}/fund`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ amount: 50 }),
+  });
+
+  assert.equal(funded.status, 200);
+  assert.equal(funded.body.fundedAmount, 50);
+
+  const session = await json(app, '/api/session', { method: 'GET' });
+  assert.equal(session.status, 200);
+  assert.equal(session.body.walletContext.availableBalance, 50);
 });
 
 test('save rejects unresolved clarification unless explicitly saved as a draft', async () => {
@@ -467,6 +529,9 @@ test('health and setup endpoints expose the OWS treasury-wallet-policy-agent mod
   assert.equal(health.body.ows.wallet.walletId, 'ows-demo-wallet');
   assert.equal(health.body.ows.policy.policyDocument.rules[0].type, 'allowed_chains');
   assert.equal(health.body.ows.runtime.readyForWorker, false);
+  assert.equal(health.body.walletContext.owsWalletId, undefined);
+  assert.equal(health.body.walletContext.walletSecret, undefined);
+  assert.equal(health.body.ows.agentKey.tokenPath, null);
 
   const setup = await json(app, '/api/ows/setup', { method: 'GET' });
   assert.equal(setup.status, 200);
@@ -525,6 +590,11 @@ test('ows provisioning creates a per-user treasury wallet context when live prov
       ].join('\n'),
       stderr: '',
     }],
+    ['wallet export --wallet demo-user-treasury', {
+      status: 0,
+      stdout: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about\n',
+      stderr: '',
+    }],
     ['policy list', { status: 0, stdout: '', stderr: '' }],
     ['key list', { status: 0, stdout: '', stderr: '' }],
   ]);
@@ -575,6 +645,7 @@ test('ows provisioning creates a per-user treasury wallet context when live prov
   assert.equal(response.body.walletContext.owsWalletId, 'wallet-demo-user');
   assert.equal(response.body.walletContext.fundingAddress, 'rDemoUserTreasury');
   assert.equal(response.body.walletContext.agentApiKeyId, 'key-demo-user');
+  assert.equal(response.body.walletContext.walletSecret, undefined);
   assert.equal(response.body.ows.runtime.tokenPresent, true);
 
   const tokenPath = response.body.ows.agentKey.tokenPath;
@@ -707,6 +778,8 @@ test('session bootstrap creates a dedicated user session outside the demo identi
   assert.equal(response.body.profile.fullName, 'Alex Example');
   assert.equal(response.body.profile.purchaseMode, PURCHASE_MODES.SINGLE_ITEM_FOCUS);
   assert.equal(response.body.walletProvisioned, false);
+  assert.equal(response.body.walletContext.walletSecret, undefined);
+  assert.equal(response.body.walletContext.agentTokenPath, undefined);
 
   const session = await json(app, '/api/session', {
     method: 'GET',
@@ -716,6 +789,8 @@ test('session bootstrap creates a dedicated user session outside the demo identi
   assert.equal(session.status, 200);
   assert.equal(session.body.userId, response.body.userId);
   assert.equal(session.body.profile.email, 'alex@example.com');
+  assert.equal(session.body.walletContext.walletSecret, undefined);
+  assert.equal(session.body.walletContext.agentTokenPath, undefined);
 });
 
 test('production mode requires a valid session token for private API routes', async () => {
