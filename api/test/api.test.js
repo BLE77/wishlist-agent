@@ -1166,16 +1166,76 @@ test('execute endpoint queues an attempt_purchase job when the item is ready', a
   assert.equal(queued.status, 202);
   assert.equal(queued.body.queued, true);
   assert.equal(queued.body.execution.readiness.canQueueExecution, true);
+  assert.ok(queued.body.purchaseAttemptId);
 
   const snapshot = await storage.getSnapshot();
   assert.ok(snapshot.agentJobs.some((job) => (
     job.itemId === saved.body.id
     && job.jobType === 'attempt_purchase'
     && job.payloadJson?.reason === 'manual_execute_request'
+    && job.payloadJson?.purchaseAttemptId === queued.body.purchaseAttemptId
+  )));
+  assert.ok(snapshot.purchaseAttempts.some((attempt) => (
+    attempt.itemId === saved.body.id
+    && attempt.id === queued.body.purchaseAttemptId
+    && attempt.jobId
   )));
   assert.ok(snapshot.auditLogs.some((log) => (
     log.itemId === saved.body.id
     && log.eventType === 'execution_requested'
+    && log.purchaseAttemptId === queued.body.purchaseAttemptId
+  )));
+});
+
+test('execute endpoint reuses an existing in-flight attempt_purchase job for the item', async () => {
+  const { app, storage } = await createTestContext();
+  await storage.upsertWalletContext('demo-user', {
+    fundingAddress: 'rReadyWallet789',
+    owsWalletId: 'wallet-ready-789',
+    agentApiKeyId: 'key-ready-789',
+  });
+
+  const saved = await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+      size: '34',
+      color: 'Blue',
+      confirmAnswers: true,
+      maxPrice: 90,
+      fundingGoal: 88,
+      fundedAmount: 88,
+      fallbackProvider: 'laso',
+      fallbackProductType: 'gift_card',
+      fallbackSearchQuery: 'nintendo',
+      fallbackCountry: 'US',
+      finalApprovalRequired: false,
+    }),
+  });
+
+  const first = await json(app, `/api/wishlist/items/${saved.body.id}/execute`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const second = await json(app, `/api/wishlist/items/${saved.body.id}/execute`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+  assert.equal(first.status, 202);
+  assert.equal(second.status, 202);
+  assert.equal(second.body.reused, true);
+  assert.equal(second.body.purchaseAttemptId, first.body.purchaseAttemptId);
+
+  const snapshot = await storage.getSnapshot();
+  assert.equal(snapshot.purchaseAttempts.filter((attempt) => attempt.itemId === saved.body.id).length, 1);
+  assert.equal(snapshot.agentJobs.filter((job) => (
+    job.itemId === saved.body.id && job.jobType === 'attempt_purchase'
+  )).length, 1);
+  assert.ok(snapshot.auditLogs.some((log) => (
+    log.itemId === saved.body.id && log.eventType === 'execution_request_reused'
   )));
 });
 

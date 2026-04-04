@@ -183,6 +183,40 @@ function buildAgentJob({ userId, itemId = null, jobType, payloadJson = {}, state
   };
 }
 
+function buildPurchaseAttempt({
+  userId,
+  itemId,
+  jobId = null,
+  attemptNumber = 1,
+  state = 'queued',
+  quotedPrice = null,
+  finalPrice = null,
+  paymentRail = null,
+  merchant = null,
+  policyResultJson = {},
+  errorCode = null,
+  errorDetail = null,
+  completedAt = null,
+}) {
+  return {
+    id: randomUUID(),
+    userId,
+    itemId,
+    jobId,
+    attemptNumber,
+    state,
+    quotedPrice,
+    finalPrice,
+    paymentRail,
+    merchant,
+    policyResultJson,
+    errorCode,
+    errorDetail,
+    createdAt: new Date().toISOString(),
+    completedAt,
+  };
+}
+
 function buildMonitoringPatch(body = {}) {
   const nextAvailability = Object.values(AVAILABILITY_STATUS).includes(body.availabilityStatus)
     ? body.availabilityStatus
@@ -1645,26 +1679,82 @@ export async function createApp({
       }, 409);
     }
 
+    const existingAttemptJob = await storage.findOpenAgentJob?.(userId, {
+      jobType: 'attempt_purchase',
+      itemId: id,
+    });
+
+    if (existingAttemptJob) {
+      await storage.createAuditLog(
+        buildAuditLog({
+          userId,
+          itemId: id,
+          eventType: 'execution_request_reused',
+          detail: `Reused the in-flight execution request for ${item.normalizedTitle}`,
+          metadataJson: {
+            jobId: existingAttemptJob.id,
+            purchaseAttemptId: existingAttemptJob.payloadJson?.purchaseAttemptId || null,
+            executionMode: serialized.execution.mode,
+            paymentRail: serialized.paymentRail,
+          },
+        }),
+      );
+
+      return c.json({
+        queued: true,
+        reused: true,
+        itemId: id,
+        job: {
+          id: existingAttemptJob.id,
+          jobType: existingAttemptJob.jobType,
+          state: existingAttemptJob.state,
+        },
+        purchaseAttemptId: existingAttemptJob.payloadJson?.purchaseAttemptId || null,
+        execution: serialized.execution,
+      }, 202);
+    }
+
     const job = buildAgentJob({
       userId,
       itemId: id,
       jobType: 'attempt_purchase',
+      state: 'pending',
       payloadJson: {
         reason: 'manual_execute_request',
         executionMode: serialized.execution.mode,
         paymentRail: serialized.paymentRail,
       },
     });
+    const purchaseAttempt = buildPurchaseAttempt({
+      userId,
+      itemId: id,
+      jobId: job.id,
+      attemptNumber: 1,
+      state: 'queued',
+      quotedPrice: item.currentPrice ?? item.targetPrice ?? item.fundingGoal ?? 0,
+      paymentRail: item.paymentRail,
+      merchant: item.merchant,
+    });
 
-    await storage.createAgentJob(job);
+    job.payloadJson = {
+      ...job.payloadJson,
+      purchaseAttemptId: purchaseAttempt.id,
+    };
+
+    await Promise.all([
+      storage.createPurchaseAttempt(purchaseAttempt),
+      storage.createAgentJob(job),
+    ]);
     await storage.createAuditLog(
       buildAuditLog({
         userId,
         itemId: id,
+        purchaseAttemptId: purchaseAttempt.id,
         eventType: 'execution_requested',
         detail: `Queued ${item.normalizedTitle} for purchase execution`,
         metadataJson: {
           jobId: job.id,
+          purchaseAttemptId: purchaseAttempt.id,
           executionMode: serialized.execution.mode,
           paymentRail: serialized.paymentRail,
           paymentTargetUrl: serialized.paymentTargetUrl || null,
@@ -1681,6 +1771,7 @@ export async function createApp({
         jobType: job.jobType,
         state: job.state,
       },
+      purchaseAttemptId: purchaseAttempt.id,
       execution: serialized.execution,
     }, 202);
   });

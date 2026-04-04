@@ -838,6 +838,27 @@ export class PostgresStorage {
     return entry;
   }
 
+  async findOpenAgentJob(userId, { jobType, itemId = null } = {}) {
+    const params = [userId, jobType];
+    let sql = `
+      select *
+      from agent_jobs
+      where user_id = $1
+        and job_type = $2
+        and state in ('pending', 'claimed', 'retry_scheduled')
+    `;
+
+    if (itemId !== null && itemId !== undefined) {
+      params.push(itemId);
+      sql += ` and item_id = $3`;
+    }
+
+    sql += ` order by run_at asc, created_at desc limit 1`;
+
+    const { rows } = await this.query(sql, params);
+    return rows[0] ? fromGenericRow(rows[0]) : null;
+  }
+
   async createAgentJob(entry) {
     await this.query(
       `insert into agent_jobs (

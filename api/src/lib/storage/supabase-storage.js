@@ -504,6 +504,25 @@ export class SupabaseStorage {
     return entry;
   }
 
+  async findOpenAgentJob(userId, { jobType, itemId = null } = {}) {
+    let query = this.supabase
+      .from('agent_jobs')
+      .select('*')
+      .eq('user_id', userId)
+      .eq('job_type', jobType)
+      .in('state', ['pending', 'claimed', 'retry_scheduled'])
+      .order('run_at', { ascending: true })
+      .order('created_at', { ascending: false })
+      .limit(1);
+
+    if (itemId !== null && itemId !== undefined) {
+      query = query.eq('item_id', itemId);
+    }
+
+    const data = await throwOnError(query.maybeSingle());
+    return data ? fromGenericRow(data) : null;
+  }
+
   async createAgentJob(entry) {
     await throwOnError(
       this.supabase.from('agent_jobs').insert({
