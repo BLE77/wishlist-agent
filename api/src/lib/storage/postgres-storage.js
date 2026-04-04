@@ -362,6 +362,18 @@ export class PostgresStorage {
     `);
     await this.query(`
       alter table if exists wishlist_items
+        add column if not exists fallback_product_id text
+    `);
+    await this.query(`
+      alter table if exists wishlist_items
+        add column if not exists fallback_search_query text
+    `);
+    await this.query(`
+      alter table if exists wishlist_items
+        add column if not exists fallback_country text
+    `);
+    await this.query(`
+      alter table if exists wishlist_items
         add column if not exists final_approval_required boolean not null default true
     `);
     await this.query(`
