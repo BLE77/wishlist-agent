@@ -961,6 +961,16 @@ export default function App() {
   }, [routeState.isPublic, routeState.shareSlug]);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+
+    const intervalId = window.setInterval(() => {
+      load().catch(() => {});
+    }, routeState.isPublic ? 30000 : 20000);
+
+    return () => window.clearInterval(intervalId);
+  }, [routeState.isPublic, routeState.shareSlug]);
+
+  useEffect(() => {
     const message = buildFundingReturnMessage(fundingReturn);
     if (message) {
       setShareMessage(message);
