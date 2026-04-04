@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import './App.css';
 
 const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:8787').replace(/\/$/, '');
@@ -1046,6 +1046,7 @@ export default function App() {
   const [fundingReturn] = useState(() => getFundingReturnState());
   const [shareMessage, setShareMessage] = useState('');
   const [systemHealth, setSystemHealth] = useState(null);
+  const reconcilePanelRef = useRef(null);
   const visibilityCopy = useMemo(() => getVisibilityCopy(profile || {}), [profile]);
 
   async function load() {
@@ -1574,6 +1575,14 @@ export default function App() {
     }
   }
 
+  function handleJumpToReconcile() {
+    reconcilePanelRef.current?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'start',
+    });
+    setShareMessage('Record the confirmed deposit in the reconcile panel so the worker can retry the queued execution.');
+  }
+
   if (!profile) return <div className="shell"><p>Loading Wishlist Agent...</p></div>;
 
   if (routeState.isPublic) {
@@ -1681,7 +1690,7 @@ export default function App() {
         switchingTreasury={busyAction === 'switch-treasury'}
       />
 
-      <section className="panel full-width">
+      <section ref={reconcilePanelRef} className="panel full-width">
         <div className="panel-heading">
           <div>
             <p className="section-kicker">Reconcile</p>
@@ -2477,6 +2486,13 @@ export default function App() {
                             onClick={() => handleCopyTreasuryAddress(treasuryContext.fundingAddress)}
                           >
                             Copy treasury address
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary"
+                            onClick={handleJumpToReconcile}
+                          >
+                            Jump to reconcile
                           </button>
                         </div>
                       </>
