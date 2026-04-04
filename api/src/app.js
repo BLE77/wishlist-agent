@@ -476,6 +476,8 @@ function buildExecutionSummary({ item, walletContext = {} }) {
   const fallbackReady = fallbackAvailable && [
     EXECUTION_MODES.GIFT_CARD_FALLBACK,
     EXECUTION_MODES.PREPAID_CARD_FALLBACK,
+    EXECUTION_MODES.VENMO_PAYOUT_FALLBACK,
+    EXECUTION_MODES.PAYPAL_PAYOUT_FALLBACK,
   ].includes(item.executionMode);
   const requiresX402CompatibleNetwork = item.executionMode !== EXECUTION_MODES.MANUAL_CHECKOUT_REQUIRED;
   const blockingReasons = [];

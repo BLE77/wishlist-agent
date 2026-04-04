@@ -36,6 +36,8 @@ export const EXECUTION_MODES = {
   X402_DIRECT: 'x402_direct',
   GIFT_CARD_FALLBACK: 'gift_card_fallback',
   PREPAID_CARD_FALLBACK: 'prepaid_card_fallback',
+  VENMO_PAYOUT_FALLBACK: 'venmo_payout_fallback',
+  PAYPAL_PAYOUT_FALLBACK: 'paypal_payout_fallback',
   MANUAL_CHECKOUT_REQUIRED: 'manual_checkout_required',
 };
 
@@ -104,6 +106,8 @@ function normalizeFallbackProductType(value) {
   if (!next) return null;
   if (['gift card', 'gift-card', 'giftcard', 'gift_card'].includes(next)) return 'gift_card';
   if (['prepaid card', 'prepaid-card', 'prepaidcard', 'prepaid_card'].includes(next)) return 'prepaid_card';
+  if (['venmo', 'venmo_payment', 'venmo-payout', 'venmo_payout'].includes(next)) return 'venmo';
+  if (['paypal', 'paypal_payment', 'paypal-payout', 'paypal_payout'].includes(next)) return 'paypal';
   return next;
 }
 
@@ -135,6 +139,14 @@ function resolveExecutionMode({ normalized, input = {} }) {
 
   if (fallbackProvider === 'laso' && fallbackProductType === 'prepaid_card') {
     return EXECUTION_MODES.PREPAID_CARD_FALLBACK;
+  }
+
+  if (fallbackProvider === 'laso' && fallbackProductType === 'venmo') {
+    return EXECUTION_MODES.VENMO_PAYOUT_FALLBACK;
+  }
+
+  if (fallbackProvider === 'laso' && fallbackProductType === 'paypal') {
+    return EXECUTION_MODES.PAYPAL_PAYOUT_FALLBACK;
   }
 
   return EXECUTION_MODES.MANUAL_CHECKOUT_REQUIRED;

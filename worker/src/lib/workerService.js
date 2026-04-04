@@ -646,17 +646,34 @@ export function createWorkerService({
       return;
     }
 
-    if (result.status === 'gift_card_procured' || result.status === 'prepaid_card_procured') {
+    if (
+      result.status === 'gift_card_procured'
+      || result.status === 'prepaid_card_procured'
+      || result.status === 'venmo_payment_queued'
+      || result.status === 'paypal_payment_queued'
+    ) {
       const procuredState = result.status === 'gift_card_procured'
         ? 'gift_card_procured'
-        : 'prepaid_card_procured';
+        : result.status === 'prepaid_card_procured'
+          ? 'prepaid_card_procured'
+          : result.status === 'venmo_payment_queued'
+            ? 'venmo_payment_queued'
+            : 'paypal_payment_queued';
       const procuredEventType = result.status === 'gift_card_procured'
         ? 'gift_card_fallback_procured'
-        : 'prepaid_card_fallback_procured';
+        : result.status === 'prepaid_card_procured'
+          ? 'prepaid_card_fallback_procured'
+          : result.status === 'venmo_payment_queued'
+            ? 'venmo_payout_queued'
+            : 'paypal_payout_queued';
       const procuredMessage = result.message
         ?? (result.status === 'gift_card_procured'
           ? `Procured a gift-card fallback for ${item.normalizedTitle}.`
-          : `Procured a prepaid-card fallback for ${item.normalizedTitle}.`);
+          : result.status === 'prepaid_card_procured'
+            ? `Procured a prepaid-card fallback for ${item.normalizedTitle}.`
+            : result.status === 'venmo_payment_queued'
+              ? `Queued a Venmo payout fallback for ${item.normalizedTitle}.`
+              : `Queued a PayPal payout fallback for ${item.normalizedTitle}.`);
 
       await repository.updatePurchaseAttempt(purchaseAttemptId, {
         state: procuredState,
@@ -685,7 +702,13 @@ export function createWorkerService({
         eventType: procuredEventType,
         itemId: item.id,
         purchaseAttemptId,
-        title: result.status === 'gift_card_procured' ? 'Gift card ready' : 'Prepaid card ready',
+        title: result.status === 'gift_card_procured'
+          ? 'Gift card ready'
+          : result.status === 'prepaid_card_procured'
+            ? 'Prepaid card ready'
+            : result.status === 'venmo_payment_queued'
+              ? 'Venmo payout queued'
+              : 'PayPal payout queued',
         message: procuredMessage,
         metadata: { result },
       });

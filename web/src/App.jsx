@@ -17,6 +17,7 @@ const DEFAULT_FORM = {
   executionMode: 'x402_direct',
   paymentTargetUrl: '',
   fallbackProductId: '',
+  fallbackRecipientId: '',
   fallbackSearchQuery: '',
   fallbackCountry: 'US',
 };
@@ -222,6 +223,8 @@ function getExecutionMode(item = {}) {
 
   if (item.paymentRail === 'manual') return 'manual_checkout_required';
   if (item.paymentRail === 'mpp' && item.fallbackProductType === 'prepaid_card') return 'prepaid_card_fallback';
+  if (item.paymentRail === 'mpp' && item.fallbackProductType === 'venmo') return 'venmo_payout_fallback';
+  if (item.paymentRail === 'mpp' && item.fallbackProductType === 'paypal') return 'paypal_payout_fallback';
   if (item.paymentRail === 'mpp') return 'gift_card_fallback';
   if (item.paymentRail === 'x402') return 'x402_direct';
   return 'manual_checkout_required';
@@ -251,6 +254,20 @@ function getExecutionModeCopy(item = {}) {
     return {
       label: 'Laso prepaid fallback',
       detail: 'The worker can procure a prepaid card through Laso when the treasury runs on a supported x402 network.',
+    };
+  }
+
+  if (mode === 'venmo_payout_fallback') {
+    return {
+      label: 'Laso Venmo payout',
+      detail: 'The worker can queue a Venmo payout through Laso when the treasury runs on a supported x402 network.',
+    };
+  }
+
+  if (mode === 'paypal_payout_fallback') {
+    return {
+      label: 'Laso PayPal payout',
+      detail: 'The worker can queue a PayPal payout through Laso when the treasury runs on a supported x402 network.',
     };
   }
 
@@ -588,7 +605,12 @@ function deriveFallbackSearchQuery(preview = {}) {
 
 function buildExecutionPayload(form) {
   const executionMode = form.executionMode || 'x402_direct';
-  const usesLaso = executionMode === 'gift_card_fallback' || executionMode === 'prepaid_card_fallback';
+  const usesLaso = [
+    'gift_card_fallback',
+    'prepaid_card_fallback',
+    'venmo_payout_fallback',
+    'paypal_payout_fallback',
+  ].includes(executionMode);
 
   return {
     ...form,
@@ -604,8 +626,16 @@ function buildExecutionPayload(form) {
       ? 'gift_card'
       : executionMode === 'prepaid_card_fallback'
         ? 'prepaid_card'
+        : executionMode === 'venmo_payout_fallback'
+          ? 'venmo'
+          : executionMode === 'paypal_payout_fallback'
+            ? 'paypal'
         : null,
-    fallbackProductId: usesLaso ? String(form.fallbackProductId || '').trim() : null,
+    fallbackProductId: executionMode === 'venmo_payout_fallback' || executionMode === 'paypal_payout_fallback'
+      ? String(form.fallbackRecipientId || '').trim()
+      : usesLaso
+        ? String(form.fallbackProductId || '').trim()
+        : null,
     fallbackSearchQuery: executionMode === 'gift_card_fallback'
       ? String(form.fallbackSearchQuery || '').trim()
       : null,
@@ -2210,6 +2240,8 @@ export default function App() {
                       <option value="x402_direct">x402 direct</option>
                       <option value="gift_card_fallback">Laso gift-card fallback</option>
                       <option value="prepaid_card_fallback">Laso prepaid fallback</option>
+                      <option value="venmo_payout_fallback">Laso Venmo payout</option>
+                      <option value="paypal_payout_fallback">Laso PayPal payout</option>
                       <option value="manual_checkout_required">Manual checkout</option>
                     </select>
                   </label>
@@ -2280,6 +2312,34 @@ export default function App() {
                       </span>
                     </label>
                   </div>
+                )}
+
+                {form.executionMode === 'venmo_payout_fallback' && (
+                  <label>
+                    Venmo recipient phone number
+                    <input
+                      placeholder="5551234567"
+                      value={form.fallbackRecipientId}
+                      onChange={(event) => setForm({ ...form, fallbackRecipientId: event.target.value.replace(/[^0-9]/g, '').slice(0, 10) })}
+                    />
+                    <span className="helper-copy">
+                      Laso queues Venmo payouts with a 10-digit U.S. phone number. The worker will not guess this recipient.
+                    </span>
+                  </label>
+                )}
+
+                {form.executionMode === 'paypal_payout_fallback' && (
+                  <label>
+                    PayPal recipient email
+                    <input
+                      placeholder="buyer@example.com"
+                      value={form.fallbackRecipientId}
+                      onChange={(event) => setForm({ ...form, fallbackRecipientId: event.target.value })}
+                    />
+                    <span className="helper-copy">
+                      Laso queues PayPal payouts to the exact email address you provide.
+                    </span>
+                  </label>
                 )}
 
                 <div className="button-row">

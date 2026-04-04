@@ -10,6 +10,8 @@ const EXECUTION_MODES = {
   X402_DIRECT: 'x402_direct',
   GIFT_CARD_FALLBACK: 'gift_card_fallback',
   PREPAID_CARD_FALLBACK: 'prepaid_card_fallback',
+  VENMO_PAYOUT_FALLBACK: 'venmo_payout_fallback',
+  PAYPAL_PAYOUT_FALLBACK: 'paypal_payout_fallback',
   MANUAL_CHECKOUT_REQUIRED: 'manual_checkout_required',
 };
 const FALLBACK_PROVIDER_ALIASES = new Map([
@@ -22,6 +24,14 @@ const FALLBACK_PROVIDER_ALIASES = new Map([
   ['prepaid_card', 'laso'],
   ['prepaid-card', 'laso'],
   ['prepaid card', 'laso'],
+  ['venmo', 'laso'],
+  ['venmo_payment', 'laso'],
+  ['venmo-payout', 'laso'],
+  ['venmo_payout', 'laso'],
+  ['paypal', 'laso'],
+  ['paypal_payment', 'laso'],
+  ['paypal-payout', 'laso'],
+  ['paypal_payout', 'laso'],
 ]);
 const FALLBACK_PRODUCT_TYPE_ALIASES = new Map([
   ['gift_card', 'gift_card'],
@@ -32,6 +42,14 @@ const FALLBACK_PRODUCT_TYPE_ALIASES = new Map([
   ['prepaid-card', 'prepaid_card'],
   ['prepaid card', 'prepaid_card'],
   ['prepaidcard', 'prepaid_card'],
+  ['venmo', 'venmo'],
+  ['venmo_payment', 'venmo'],
+  ['venmo-payout', 'venmo'],
+  ['venmo_payout', 'venmo'],
+  ['paypal', 'paypal'],
+  ['paypal_payment', 'paypal'],
+  ['paypal-payout', 'paypal'],
+  ['paypal_payout', 'paypal'],
 ]);
 
 function normalizeMode(value) {
@@ -91,6 +109,14 @@ function normalizeExecutionMode(value, item = {}) {
   }
   if (fallbackProvider === 'laso' && fallbackProductType === 'prepaid_card') {
     return EXECUTION_MODES.PREPAID_CARD_FALLBACK;
+  }
+
+  if (fallbackProvider === 'laso' && fallbackProductType === 'venmo') {
+    return EXECUTION_MODES.VENMO_PAYOUT_FALLBACK;
+  }
+
+  if (fallbackProvider === 'laso' && fallbackProductType === 'paypal') {
+    return EXECUTION_MODES.PAYPAL_PAYOUT_FALLBACK;
   }
 
   if (item.paymentRail === 'x402' || item.paymentTargetUrl) {
@@ -231,6 +257,21 @@ function sanitizeLasoPrepaidCard(cardPayload = {}) {
   };
 }
 
+function sanitizeLasoPayout(details = {}) {
+  const recipientId = String(details.recipient_id || '').trim();
+  return {
+    success: Boolean(details.success),
+    platform: String(details.platform || '').trim().toLowerCase() || null,
+    amount: Number(details.amount ?? 0),
+    recipientIdPreview: recipientId
+      ? recipientId.includes('@')
+        ? `${recipientId.slice(0, 2)}***${recipientId.slice(Math.max(recipientId.length - 8, 2))}`
+        : `***${recipientId.slice(-4)}`
+      : null,
+    message: String(details.message || '').trim() || null,
+  };
+}
+
 function resolveAmount(item = {}) {
   const amount = Number(item.currentPrice ?? item.targetPrice ?? item.fundingGoal ?? 0);
   return Number.isFinite(amount) && amount > 0 ? amount : null;
@@ -276,7 +317,11 @@ function buildFallbackUnconfiguredResult({ item, executionMode, fallbackReadines
     code: `${executionMode}_missing_configuration`,
     message: fallbackReadiness.executionMode === EXECUTION_MODES.GIFT_CARD_FALLBACK
       ? `${item.normalizedTitle} requires a configured Laso gift-card target before the worker can buy the fallback instrument.`
-      : `${item.normalizedTitle} requires Laso prepaid-card fallback metadata before the worker can buy the fallback instrument.`,
+      : fallbackReadiness.executionMode === EXECUTION_MODES.PREPAID_CARD_FALLBACK
+        ? `${item.normalizedTitle} requires Laso prepaid-card fallback metadata before the worker can buy the fallback instrument.`
+        : fallbackReadiness.executionMode === EXECUTION_MODES.VENMO_PAYOUT_FALLBACK
+          ? `${item.normalizedTitle} requires the Venmo recipient phone number before the worker can queue the payout fallback.`
+          : `${item.normalizedTitle} requires the PayPal recipient email before the worker can queue the payout fallback.`,
     fallback: fallbackReadiness,
     readiness,
   };
@@ -302,7 +347,12 @@ function buildRejectedCliResult({ result, readiness }) {
 
 export function resolveFallbackReadiness(item = {}) {
   const executionMode = normalizeExecutionMode(item.executionMode, item);
-  if (![EXECUTION_MODES.GIFT_CARD_FALLBACK, EXECUTION_MODES.PREPAID_CARD_FALLBACK].includes(executionMode)) {
+  if (![
+    EXECUTION_MODES.GIFT_CARD_FALLBACK,
+    EXECUTION_MODES.PREPAID_CARD_FALLBACK,
+    EXECUTION_MODES.VENMO_PAYOUT_FALLBACK,
+    EXECUTION_MODES.PAYPAL_PAYOUT_FALLBACK,
+  ].includes(executionMode)) {
     return null;
   }
 
@@ -310,7 +360,11 @@ export function resolveFallbackReadiness(item = {}) {
   const productType = normalizeFallbackProductType(item.fallbackProductType);
   const expectedProductType = executionMode === EXECUTION_MODES.GIFT_CARD_FALLBACK
     ? 'gift_card'
-    : 'prepaid_card';
+    : executionMode === EXECUTION_MODES.PREPAID_CARD_FALLBACK
+      ? 'prepaid_card'
+      : executionMode === EXECUTION_MODES.VENMO_PAYOUT_FALLBACK
+        ? 'venmo'
+        : 'paypal';
   const productId = String(item.fallbackProductId ?? item.fallbackProductCode ?? '').trim() || null;
   const searchQuery = String(item.fallbackSearchQuery ?? '').trim() || null;
   const country = normalizeFallbackCountry(item.fallbackCountry) || null;
@@ -323,6 +377,12 @@ export function resolveFallbackReadiness(item = {}) {
   if (executionMode === EXECUTION_MODES.GIFT_CARD_FALLBACK) {
     requiredFields.push('fallbackProductIdOrSearchQuery');
     if (!productId && !searchQuery) missingFields.push('fallbackProductIdOrSearchQuery');
+  } else if (executionMode === EXECUTION_MODES.VENMO_PAYOUT_FALLBACK) {
+    requiredFields.push('fallbackRecipientPhone');
+    if (!/^\d{10}$/.test(productId || '')) missingFields.push('fallbackRecipientPhone');
+  } else if (executionMode === EXECUTION_MODES.PAYPAL_PAYOUT_FALLBACK) {
+    requiredFields.push('fallbackRecipientEmail');
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(productId || '')) missingFields.push('fallbackRecipientEmail');
   }
 
   const state = missingFields.length > 0
@@ -912,6 +972,59 @@ export class OwsCliPaymentAdapter extends NoopPaymentAdapter {
     };
   }
 
+  async executeLasoSendPayment({
+    item,
+    wallet,
+    fallbackReadiness,
+    purchaseAttemptId,
+    readiness = this.getSpendReadiness(),
+  }) {
+    const amount = resolveAmount(item);
+    if (amount === null) {
+      return {
+        status: `${fallbackReadiness.productType}_payment_unconfigured`,
+        code: `${fallbackReadiness.productType}_payment_amount_missing`,
+        message: `${item.normalizedTitle} does not have a valid payout amount yet.`,
+        fallback: fallbackReadiness,
+        readiness,
+      };
+    }
+
+    const recipientId = String(fallbackReadiness.productId || '').trim();
+    const url = this.buildLasoUrl('/send-payment', {
+      amount,
+      platform: fallbackReadiness.productType,
+      recipient_id: recipientId,
+    });
+    const result = this.runPaidJsonRequest({ wallet, url, readiness });
+    if (!result.ok) return result.errorResult;
+
+    if (!result.data?.success) {
+      return {
+        status: 'failed',
+        code: `laso_${fallbackReadiness.productType}_payment_failed`,
+        message: describeProviderResponse(
+          result.data,
+          `Laso did not accept the ${fallbackReadiness.productType} payout request for ${item.normalizedTitle}.`,
+        ),
+        fallback: fallbackReadiness,
+        readiness,
+      };
+    }
+
+    return {
+      status: `${fallbackReadiness.productType}_payment_queued`,
+      code: `laso_${fallbackReadiness.productType}_payment_queued`,
+      message: `Queued a ${fallbackReadiness.productType === 'venmo' ? 'Venmo' : 'PayPal'} payout fallback for ${item.normalizedTitle}.`,
+      finalPrice: amount,
+      externalRef: purchaseAttemptId || `${fallbackReadiness.productType}:${recipientId}`,
+      provider: 'laso',
+      fallback: fallbackReadiness,
+      artifact: sanitizeLasoPayout(result.data),
+      readiness,
+    };
+  }
+
   async executePurchase({ item, walletScope, purchaseAttemptId }) {
     const readiness = this.getSpendReadiness(walletScope);
     const executionMode = normalizeExecutionMode(item.executionMode, item);
@@ -965,7 +1078,17 @@ export class OwsCliPaymentAdapter extends NoopPaymentAdapter {
         });
       }
 
-      return this.executeLasoPrepaidCard({
+      if (fallbackReadiness.productType === 'prepaid_card') {
+        return this.executeLasoPrepaidCard({
+          item,
+          wallet,
+          fallbackReadiness,
+          purchaseAttemptId,
+          readiness,
+        });
+      }
+
+      return this.executeLasoSendPayment({
         item,
         wallet,
         fallbackReadiness,

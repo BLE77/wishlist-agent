@@ -135,6 +135,20 @@ test('resolveFallbackReadiness reports gift-card fallback readiness from item co
   assert.deepEqual(readiness.missingFields, []);
 });
 
+test('resolveFallbackReadiness reports Venmo payout fallback readiness from item config', () => {
+  const readiness = resolveFallbackReadiness({
+    executionMode: 'venmo_payout_fallback',
+    fallbackProvider: 'laso',
+    fallbackProductType: 'venmo',
+    fallbackProductId: '5551234567',
+  });
+
+  assert.equal(readiness.state, 'venmo_payout_fallback_ready');
+  assert.equal(readiness.provider, 'laso');
+  assert.equal(readiness.productType, 'venmo');
+  assert.equal(readiness.ready, true);
+});
+
 test('NoopPaymentAdapter reports prepaid fallback as unconfigured when provider metadata is missing', async () => {
   const adapter = new NoopPaymentAdapter({ env: {} });
   const result = await adapter.executePurchase({
@@ -337,6 +351,56 @@ test('OwsCliPaymentAdapter procures a Laso gift card through the fallback path',
   assert.equal(result.artifact.hasRedemptionCode, true);
   assert.equal(result.artifact.redemptionCodePreview, '***1234');
   assert.equal(requests.length, 2);
+});
+
+test('OwsCliPaymentAdapter queues a Laso Venmo payout through the fallback path', async () => {
+  const requests = [];
+  const adapter = new OwsCliPaymentAdapter({
+    env: {
+      WORKER_SPEND_MODE: 'live_ready',
+      WORKER_SPEND_PROVIDER: 'ows',
+      OWS_WALLET_ID: 'ows-demo-wallet',
+      OWS_AGENT_API_KEY_ID: 'ows_key_demo_shopper',
+      OWS_CHAIN_ID: 'eip155:8453',
+      OWS_TREASURY_ASSET: 'USDC',
+      LASO_BASE_URL: 'https://laso.example',
+    },
+    runPayRequest: ({ url }) => {
+      requests.push(url);
+      return {
+        status: 0,
+        stdout: '{"success":true,"message":"Payment is being processed.","platform":"venmo","amount":25,"recipient_id":"5551234567"}',
+        stderr: '',
+      };
+    },
+  });
+
+  const result = await adapter.executePurchase({
+    purchaseAttemptId: 'attempt-laso-venmo',
+    walletScope: {
+      owsWalletId: 'ows-demo-wallet',
+      chainId: 'eip155:8453',
+      agentApiKeyId: 'ows_key_demo_shopper',
+      treasuryAsset: 'USDC',
+    },
+    item: {
+      normalizedTitle: 'Personal shopper payout',
+      currentPrice: 25,
+      executionMode: 'venmo_payout_fallback',
+      fallbackProvider: 'laso',
+      fallbackProductType: 'venmo',
+      fallbackProductId: '5551234567',
+      currency: 'USD',
+    },
+  });
+
+  assert.equal(result.status, 'venmo_payment_queued');
+  assert.equal(result.code, 'laso_venmo_payment_queued');
+  assert.equal(result.provider, 'laso');
+  assert.equal(result.artifact.platform, 'venmo');
+  assert.equal(requests.length, 1);
+  assert.match(requests[0], /\/send-payment\?/);
+  assert.match(requests[0], /platform=venmo/);
 });
 
 test('OwsCliPaymentAdapter surfaces provider HTTP errors from the Laso auth step', async () => {
