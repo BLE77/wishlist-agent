@@ -223,6 +223,77 @@ test('attempt_purchase jobs are blocked before execution when final approval is 
   assert.equal(snapshot.auditLogs[0].eventType, 'purchase_blocked_final_approval');
 });
 
+test('policy-denied attempts persist the first denial reason and detail', async () => {
+  const repository = new MemoryWorkerRepository(createSeed({
+    profile: {
+      userId: 'demo-user',
+      hasShippingAddress: false,
+      purchaseMode: 'priority_queue',
+      focusItemId: null,
+    },
+    items: [
+      {
+        id: 'item-policy-denied',
+        userId: 'demo-user',
+        normalizedTitle: 'Physical Item',
+        merchant: 'shop.example.com',
+        status: 'confirmed',
+        currentPrice: 88,
+        maxPrice: 90,
+        reservedAmount: 90,
+        priority: 1,
+        autoBuyEnabled: true,
+        confidenceScore: 0.9,
+        productType: 'physical',
+        desiredVariant: { size: '34', color: 'Blue' },
+        selectedVariant: { size: '34', color: 'Blue' },
+        paymentRail: 'x402',
+        finalApprovalRequired: false,
+        createdAt: '2026-04-03T21:00:00.000Z',
+      },
+    ],
+    jobs: [
+      {
+        id: 'job-policy-denied',
+        userId: 'demo-user',
+        itemId: 'item-policy-denied',
+        jobType: 'attempt_purchase',
+        state: 'pending',
+        runAt: '2026-04-03T21:30:00.000Z',
+        payload: { purchaseAttemptId: 'attempt-policy-denied' },
+      },
+    ],
+    purchaseAttempts: [
+      {
+        id: 'attempt-policy-denied',
+        userId: 'demo-user',
+        itemId: 'item-policy-denied',
+        state: 'queued',
+      },
+    ],
+  }));
+  const paymentAdapter = {
+    getSpendReadiness() {
+      return { state: 'live_ready' };
+    },
+    async executePurchase() {
+      throw new Error('executePurchase should not be called when policy denies');
+    },
+  };
+  const now = () => new Date('2026-04-03T21:31:00.000Z');
+  const worker = createWorkerService({ repository, paymentAdapter, now, logger: { info() {} } });
+
+  await worker.runOnce();
+  const snapshot = repository.snapshot();
+  const attempt = snapshot.purchaseAttempts.find((entry) => entry.id === 'attempt-policy-denied');
+  const denialLog = snapshot.auditLogs.find((entry) => entry.eventType === 'policy_denied');
+
+  assert.equal(attempt.state, 'policy_denied');
+  assert.equal(attempt.errorCode, 'shipping_address_required');
+  assert.match(attempt.errorDetail, /shipping_address_required/);
+  assert.equal(denialLog?.eventType, 'policy_denied');
+});
+
 test('non-live spend config blocks purchase attempts without retrying', async () => {
   const repository = new MemoryWorkerRepository(createSeed({
     jobs: [

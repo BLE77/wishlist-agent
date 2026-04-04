@@ -48,12 +48,14 @@ export function isItemAwaitingFinalApproval(item = {}) {
 export function evaluateWorkerPolicy({ item, profile, walletContext }) {
   const reasons = [];
   const walletScope = resolveWalletScope({ profile, walletContext });
-  const walletBalance = Number(walletScope.availableBalance);
+  const availableBalance = Number(walletScope.availableBalance);
+  const treasuryBalance = Number(walletScope.lastKnownBalance ?? walletScope.availableBalance);
   const currentPrice = Number(item.currentPrice ?? item.targetPrice ?? 0);
   const reservedAmount = item.reservedAmount === null || item.reservedAmount === undefined
     ? null
     : Number(item.reservedAmount);
   const confidenceThreshold = Number(item.confidenceThreshold ?? 0.6);
+  const hasReservedBudget = reservedAmount !== null && reservedAmount > 0;
 
   if (!walletScope.readyForSpend) reasons.push('wallet_scope_missing');
   if (!item.autoBuyEnabled) reasons.push('autobuy_disabled');
@@ -61,8 +63,12 @@ export function evaluateWorkerPolicy({ item, profile, walletContext }) {
   if (item.productType === 'physical' && !profile?.hasShippingAddress) reasons.push('shipping_address_required');
   if (Number(item.confidenceScore ?? 0) < confidenceThreshold) reasons.push('confidence_too_low');
   if (currentPrice > Number(item.maxPrice ?? item.fundingGoal ?? currentPrice)) reasons.push('price_above_max');
-  if (currentPrice > walletBalance) reasons.push('insufficient_wallet_balance');
-  if (reservedAmount !== null && reservedAmount > 0 && currentPrice > reservedAmount) reasons.push('insufficient_reserved_budget');
+  if (currentPrice > treasuryBalance) reasons.push('insufficient_wallet_balance');
+  if (hasReservedBudget) {
+    if (currentPrice > reservedAmount) reasons.push('insufficient_reserved_budget');
+  } else if (currentPrice > availableBalance) {
+    reasons.push('insufficient_wallet_balance');
+  }
   if (!variantsMatch(item.desiredVariant, item.selectedVariant)) reasons.push('variant_mismatch');
   if (item.owsWalletId && walletScope.owsWalletId && item.owsWalletId !== walletScope.owsWalletId) reasons.push('wallet_scope_mismatch');
   if (item.treasuryAsset && walletScope.treasuryAsset && String(item.treasuryAsset).toUpperCase() !== walletScope.treasuryAsset) reasons.push('treasury_asset_mismatch');
@@ -73,7 +79,9 @@ export function evaluateWorkerPolicy({ item, profile, walletContext }) {
   return {
     approved: reasons.length === 0,
     reasons,
-    walletBalance,
+    walletBalance: treasuryBalance,
+    availableBalance,
+    treasuryBalance,
     currentPrice,
   };
 }

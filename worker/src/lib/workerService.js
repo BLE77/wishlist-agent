@@ -431,8 +431,14 @@ export function createWorkerService({
     });
 
     if (!evaluation.approved) {
+      const denialReason = Array.isArray(evaluation.reasons) ? evaluation.reasons[0] || 'policy_denied' : 'policy_denied';
+      const denialDetail = Array.isArray(evaluation.reasons) && evaluation.reasons.length > 0
+        ? `Worker denied ${item.normalizedTitle}: ${evaluation.reasons.join(', ')}`
+        : `Worker denied ${item.normalizedTitle}.`;
       await repository.updatePurchaseAttempt(purchaseAttemptId, {
         state: 'policy_denied',
+        errorCode: denialReason,
+        errorDetail: denialDetail,
         completedAt: now().toISOString(),
       });
       await repository.appendAuditLog({
@@ -441,7 +447,7 @@ export function createWorkerService({
         jobId: job.id,
         purchaseAttemptId,
         eventType: 'policy_denied',
-        detail: `Worker denied ${item.normalizedTitle}: ${evaluation.reasons.join(', ')}`,
+        detail: denialDetail,
         metadata: {
           evaluation,
           walletScope: summarizeWalletScope(walletScope),

@@ -52,6 +52,52 @@ test('evaluateWorkerPolicy approves a funded, in-range item', () => {
   assert.deepEqual(evaluation.reasons, []);
 });
 
+test('evaluateWorkerPolicy allows a fully reserved item even when available balance is already earmarked', () => {
+  const evaluation = evaluateWorkerPolicy({
+    item: createItem({
+      currentPrice: 25,
+      reservedAmount: 25,
+      paymentRail: 'mpp',
+      productType: 'digital',
+    }),
+    profile: {
+      ...baseProfile,
+      hasShippingAddress: false,
+    },
+    walletContext: {
+      ...baseWallet,
+      availableBalance: 0,
+      lastKnownBalance: 25,
+    },
+  });
+
+  assert.equal(evaluation.approved, true);
+  assert.deepEqual(evaluation.reasons, []);
+});
+
+test('evaluateWorkerPolicy still denies an unreserved item when free balance is unavailable', () => {
+  const evaluation = evaluateWorkerPolicy({
+    item: createItem({
+      currentPrice: 25,
+      reservedAmount: 0,
+      paymentRail: 'mpp',
+      productType: 'digital',
+    }),
+    profile: {
+      ...baseProfile,
+      hasShippingAddress: false,
+    },
+    walletContext: {
+      ...baseWallet,
+      availableBalance: 0,
+      lastKnownBalance: 25,
+    },
+  });
+
+  assert.equal(evaluation.approved, false);
+  assert.deepEqual(evaluation.reasons, ['insufficient_wallet_balance']);
+});
+
 test('priority_queue selects the lowest priority eligible item', () => {
   const selection = selectCandidateItem({
     profile: baseProfile,
