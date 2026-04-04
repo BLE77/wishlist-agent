@@ -262,6 +262,23 @@ button.ghost.active {
   gap: 10px;
 }
 
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+.hero-actions button,
+.hero-actions .gift-link {
+  min-width: 184px;
+}
+
+.hero-actions button {
+  font-size: 1rem;
+  letter-spacing: 0.08em;
+}
+
 .pill,
 .status-badge {
   display: inline-flex;
@@ -1132,5 +1149,14 @@ input::placeholder {
   .gift-card img,
   .image-fallback {
     min-height: 220px;
+  }
+
+  .hero-actions {
+    display: grid;
+  }
+
+  .hero-actions button,
+  .hero-actions .gift-link {
+    width: 100%;
   }
 }

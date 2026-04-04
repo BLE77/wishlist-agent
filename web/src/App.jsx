@@ -1089,6 +1089,7 @@ export default function App() {
   const [systemHealth, setSystemHealth] = useState(null);
   const [authRequired, setAuthRequired] = useState(() => !routeState.isPublic && !loadStoredSessionToken());
   const reconcilePanelRef = useRef(null);
+  const importPanelRef = useRef(null);
   const visibilityCopy = useMemo(() => getVisibilityCopy(profile || {}), [profile]);
   const walletConnected = Boolean(profile?.authWalletAddress);
 
@@ -1692,6 +1693,14 @@ export default function App() {
     setShareMessage('Record the confirmed deposit in the reconcile panel so the worker can retry the queued execution.');
   }
 
+  function handleJumpToImport() {
+    importPanelRef.current?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'start',
+    });
+    setShareMessage('Paste the product link or upload a screenshot in the import flow to add the next item.');
+  }
+
   if (!profile) return <div className="shell"><p>Loading Wishlist Agent...</p></div>;
 
   if (routeState.isPublic) {
@@ -1798,6 +1807,12 @@ export default function App() {
             Wishlist Agent starts with a simple links-first flow: save the product you want, choose how the worker should buy,
             and share a clean wishlist page that friends can fund with crypto.
           </p>
+          <div className="hero-actions">
+            <button type="button" onClick={handleJumpToImport}>WANT!</button>
+            <a className="gift-link secondary-link" href={buildShareUrl(profile.shareSlug)}>
+              Open public page
+            </a>
+          </div>
         </div>
         <div className="landing-grid landing-grid-owner">
           <article className="info-card">
@@ -2242,7 +2257,7 @@ export default function App() {
           </form>
         </section>
 
-        <section className="panel">
+        <section ref={importPanelRef} className="panel">
           <div className="panel-heading">
             <div>
               <p className="section-kicker">Import flow</p>
