@@ -1088,6 +1088,8 @@ export default function App() {
   const [shareMessage, setShareMessage] = useState('');
   const [systemHealth, setSystemHealth] = useState(null);
   const [authRequired, setAuthRequired] = useState(() => !routeState.isPublic && !loadStoredSessionToken());
+  const [pendingWalletSave, setPendingWalletSave] = useState(null);
+  const authPanelRef = useRef(null);
   const reconcilePanelRef = useRef(null);
   const importPanelRef = useRef(null);
   const visibilityCopy = useMemo(() => getVisibilityCopy(profile || {}), [profile]);
@@ -1180,7 +1182,72 @@ export default function App() {
     }
   }, [fundingReturn]);
 
-  async function handleWalletLogin() {
+  async function persistConfirmedItem(submission) {
+    try {
+      await request('/api/wishlist/items', {
+        method: 'POST',
+        body: JSON.stringify(submission),
+      });
+
+      setPendingWalletSave(null);
+      setPreview(null);
+      setForm(DEFAULT_FORM);
+      setIntakeMode('link');
+      setScreenshotPreviewUrl('');
+      setScreenshotName('');
+      await load();
+      return true;
+    } catch (err) {
+      if (intakeMode === 'screenshot') {
+        const localItem = {
+          id: `local-${Date.now()}`,
+          sourceType: 'screenshot',
+          localOnly: true,
+          status: 'confirmed',
+          normalizedTitle: form.variantNote || preview?.normalizedTitle || 'Screenshot item',
+          imageUrl: screenshotPreviewUrl,
+          merchant: preview?.merchant || 'Needs merchant confirmation',
+          currentPrice: preview?.currentPrice ?? null,
+          fundingGoal: form.fundingGoal,
+          fundedAmount: 0,
+          maxPrice: form.maxPrice,
+          priority: form.priority,
+          paymentRail: submission.paymentRail,
+          executionMode: submission.executionMode,
+          fallbackProvider: submission.fallbackProvider,
+          fallbackProductType: submission.fallbackProductType,
+          fallbackProductId: submission.fallbackProductId,
+          fallbackSearchQuery: submission.fallbackSearchQuery,
+          fallbackCountry: submission.fallbackCountry,
+          paymentTargetUrl: submission.paymentTargetUrl,
+          treasuryAsset: profile.treasuryAsset,
+          createdAt: new Date().toISOString(),
+          evaluation: {
+            approved: false,
+            reasons: ['screenshot_backend_sync_pending'],
+          },
+          syncNote: 'Saved locally. Backend screenshot intake is the next integration step before the worker can act on this item.',
+        };
+
+        const nextLocalItems = sortByPriority([localItem, ...localScreenshotItems]);
+        setLocalScreenshotItems(nextLocalItems);
+        saveLocalScreenshotItems(nextLocalItems);
+        setPendingWalletSave(null);
+        setPreview(null);
+        setForm(DEFAULT_FORM);
+        setIntakeMode('link');
+        setScreenshotPreviewUrl('');
+        setScreenshotName('');
+        setError('Screenshot item saved locally. Backend screenshot sync is not live yet, so the worker will ignore it for now.');
+        return false;
+      }
+
+      setError(err.message);
+      return false;
+    }
+  }
+
+  async function handleWalletLogin(pendingSubmission = null) {
     if (!hasInjectedWallet()) {
       setError('Install or unlock an injected Base-compatible wallet to sign in.');
       return;
@@ -1223,7 +1290,18 @@ export default function App() {
 
       setAuthRequired(false);
       setProfile(normalizeProfile(verified.profile || {}));
-      setShareMessage(`Signed in with ${shortenWalletAddress(verified.auth?.walletAddress || walletAddress)}.`);
+      const signedInCopy = `Signed in with ${shortenWalletAddress(verified.auth?.walletAddress || walletAddress)}.`;
+
+      if (pendingSubmission) {
+        setShareMessage(`${signedInCopy} Saving your first wishlist item now.`);
+        const saved = await persistConfirmedItem(pendingSubmission);
+        if (saved) {
+          setShareMessage(`${signedInCopy} Your first item is now on the wishlist.`);
+        }
+        return;
+      }
+
+      setShareMessage(signedInCopy);
       await load();
     } catch (err) {
       setError(err.message || 'Wallet sign-in failed');
@@ -1352,10 +1430,17 @@ export default function App() {
         return;
       }
 
-      const previewData = await requestWithFallback('/api/wishlist/items/preview', '/api/wishlist/items/import', {
-        method: 'POST',
-        body: JSON.stringify({ sourceUrl: form.sourceUrl }),
-      });
+      const previewData = await requestWithFallback(
+        '/api/wishlist/items/preview',
+        '/api/wishlist/items/import',
+        {
+          method: 'POST',
+          body: JSON.stringify({ sourceUrl: form.sourceUrl }),
+        },
+        {
+          includeUser: Boolean(loadStoredSessionToken()),
+        },
+      );
 
       setPreview(previewData);
       setForm((current) => ({
@@ -1381,62 +1466,18 @@ export default function App() {
 
     try {
       const submission = buildExecutionPayload(form);
-      await request('/api/wishlist/items', {
-        method: 'POST',
-        body: JSON.stringify(submission),
-      });
+      const hasSession = Boolean(loadStoredSessionToken());
 
-      setPreview(null);
-      setForm(DEFAULT_FORM);
-      setIntakeMode('link');
-      setScreenshotPreviewUrl('');
-      setScreenshotName('');
-      await load();
-    } catch (err) {
-      if (intakeMode === 'screenshot') {
-        const submission = buildExecutionPayload(form);
-        const localItem = {
-          id: `local-${Date.now()}`,
-          sourceType: 'screenshot',
-          localOnly: true,
-          status: 'confirmed',
-          normalizedTitle: form.variantNote || preview?.normalizedTitle || 'Screenshot item',
-          imageUrl: screenshotPreviewUrl,
-          merchant: preview?.merchant || 'Needs merchant confirmation',
-          currentPrice: preview?.currentPrice ?? null,
-          fundingGoal: form.fundingGoal,
-          fundedAmount: 0,
-          maxPrice: form.maxPrice,
-          priority: form.priority,
-          paymentRail: submission.paymentRail,
-          executionMode: submission.executionMode,
-          fallbackProvider: submission.fallbackProvider,
-          fallbackProductType: submission.fallbackProductType,
-          fallbackProductId: submission.fallbackProductId,
-          fallbackSearchQuery: submission.fallbackSearchQuery,
-          fallbackCountry: submission.fallbackCountry,
-          paymentTargetUrl: submission.paymentTargetUrl,
-          treasuryAsset: profile.treasuryAsset,
-          createdAt: new Date().toISOString(),
-          evaluation: {
-            approved: false,
-            reasons: ['screenshot_backend_sync_pending'],
-          },
-          syncNote: 'Saved locally. Backend screenshot intake is the next integration step before the worker can act on this item.',
-        };
-
-        const nextLocalItems = sortByPriority([localItem, ...localScreenshotItems]);
-        setLocalScreenshotItems(nextLocalItems);
-        saveLocalScreenshotItems(nextLocalItems);
-        setPreview(null);
-        setForm(DEFAULT_FORM);
-        setIntakeMode('link');
-        setScreenshotPreviewUrl('');
-        setScreenshotName('');
-        setError('Screenshot item saved locally. Backend screenshot sync is not live yet, so the worker will ignore it for now.');
-      } else {
-        setError(err.message);
+      if (!hasSession) {
+        setPendingWalletSave(submission);
+        setShareMessage('Preview looks good. Connect a Base wallet now to save the first item and open the private dashboard.');
+        await handleWalletLogin(submission);
+        return;
       }
+
+      await persistConfirmedItem(submission);
+    } catch (err) {
+      setError(err.message);
     } finally {
       setBusyAction('');
     }
@@ -1701,6 +1742,333 @@ export default function App() {
     setShareMessage('Paste the product link or upload a screenshot in the import flow to add the next item.');
   }
 
+  function renderImportPanel({ guestMode = false } = {}) {
+    const saveRequiresWallet = guestMode && !walletConnected;
+    const confirmLabel = busyAction === 'wallet-auth'
+      ? 'Connecting wallet...'
+      : saveRequiresWallet
+        ? 'Connect wallet to save wishlist'
+        : clarificationQuestions.length > 0
+          ? 'Save with clarifications'
+          : 'Confirm + add to queue';
+
+    return (
+      <section ref={importPanelRef} className="panel">
+        <div className="panel-heading">
+          <div>
+            <p className="section-kicker">{guestMode ? 'Start here' : 'Import flow'}</p>
+            <h2>{guestMode ? 'Copy link to start a wish list' : 'Preview, then confirm'}</h2>
+          </div>
+          <p className="subtle-copy">
+            {guestMode
+              ? 'Paste the first product link now. Preview the item, answer the size and color questions, and only then connect a wallet to save the wishlist.'
+              : 'Use Firecrawl to preview the item, then confirm the budget and variant before saving it to the queue.'}
+          </p>
+        </div>
+        <form className="stack" onSubmit={preview ? handleConfirmImport : handlePreview}>
+          <div className="intake-header">
+            <div>
+              <strong>{guestMode ? 'Copy link to start a wish list' : 'Start with a product link'}</strong>
+              <p className="helper-copy">
+                {guestMode
+                  ? 'The landing page is live intake now. You do not need to sign in before the first preview.'
+                  : 'Phase 1 is links-first. Screenshot intake is scaffolded toward Phase 2, but the primary story today is a clean product-link workflow and crypto-funded treasury.'}
+              </p>
+            </div>
+            <div className="mode-grid intake-grid">
+              <button
+                type="button"
+                className={`mode-option ${intakeMode === 'link' ? 'mode-option-active' : ''}`}
+                onClick={() => handleIntakeModeChange('link')}
+              >
+                <span className="mode-title">Product link</span>
+                <span className="mode-copy">Primary path. Best when you have the listing URL.</span>
+              </button>
+              <button
+                type="button"
+                className={`mode-option ${intakeMode === 'screenshot' ? 'mode-option-active' : ''}`}
+                onClick={() => handleIntakeModeChange('screenshot')}
+              >
+                <span className="mode-title">Screenshot or image</span>
+                <span className="mode-copy">Phase 2 path. Scaffolded now so the product can grow into mobile capture cleanly.</span>
+              </button>
+            </div>
+          </div>
+
+          {guestMode && (
+            <div className="inline-note">
+              {pendingWalletSave
+                ? 'Your first item is ready. Sign with Base now to save the wishlist and open the private dashboard.'
+                : 'No login yet. Paste the first link, preview the item, and connect a wallet only when you are ready to save it.'}
+            </div>
+          )}
+
+          {intakeMode === 'link' ? (
+            <label>
+              Product URL
+              <input
+                placeholder="https://merchant.com/product"
+                value={form.sourceUrl}
+                onChange={(event) => handleSourceUrlChange(event.target.value)}
+              />
+            </label>
+          ) : (
+            <div className="uploader">
+              <div className="uploader-copy">
+                <strong>Drop in a screenshot</strong>
+                <p className="helper-copy">
+                  The screenshot flow is lightweight for now. I will use your image plus a couple quick clarifications before saving.
+                </p>
+              </div>
+              <label className="upload-button">
+                <span>{screenshotName || 'Choose screenshot'}</span>
+                <input type="file" accept="image/*" capture="environment" onChange={handleScreenshotChange} />
+              </label>
+              {screenshotPreviewUrl && (
+                <article className="preview-card preview-card-inline">
+                  <img src={screenshotPreviewUrl} alt={screenshotName || 'Wishlist screenshot'} />
+                  <div className="preview-copy">
+                    <div className="card-topline">
+                      <span>Screenshot intake</span>
+                      <span>{screenshotName || 'Image attached'}</span>
+                    </div>
+                    <h3>{form.variantNote || 'I will ask a few follow-ups before saving this.'}</h3>
+                    <p>Links are still the primary path. This screenshot flow keeps the assistant mobile-friendly when a link is unavailable.</p>
+                  </div>
+                </article>
+              )}
+            </div>
+          )}
+
+          {!preview && (
+            <button
+              type="submit"
+              disabled={(intakeMode === 'link' ? !form.sourceUrl : !screenshotPreviewUrl) || busyAction === 'preview'}
+            >
+              {busyAction === 'preview' ? 'Scraping preview...' : 'Preview item'}
+            </button>
+          )}
+
+          {preview && (
+            <>
+              <article className="preview-card">
+                {preview.imageUrl ? (
+                  <img src={preview.imageUrl} alt={preview.normalizedTitle || preview.title || 'Wishlist preview'} />
+                ) : (
+                  <div className="image-fallback">Preview</div>
+                )}
+                <div className="preview-copy">
+                  <div className="card-topline">
+                    <span>{preview.merchant || 'merchant pending'}</span>
+                    <span>{formatMoney(preview.currentPrice, preview.currency || 'USD')}</span>
+                  </div>
+                  <h3>{preview.normalizedTitle || preview.title || 'Untitled item'}</h3>
+                  <p>
+                    Firecrawl preview ready. Detected size {preview.detectedSize || profile.jeansSize}, detected color {preview.detectedColor || 'Blue'}.
+                  </p>
+                </div>
+              </article>
+
+              {saveRequiresWallet && (
+                <div className="inline-note">
+                  This is still just a preview. You will sign with Base after you confirm the item details and choose how the agent should buy it.
+                </div>
+              )}
+
+              {clarificationQuestions.length > 0 && (
+                <div className="clarification-panel">
+                  <div className="panel-heading">
+                    <div>
+                      <p className="section-kicker">Assistant follow-up</p>
+                      <h3>A few quick clarifications</h3>
+                    </div>
+                    <p className="subtle-copy">I only need the fields that were unclear or missing.</p>
+                  </div>
+                  <div className="clarification-list">
+                    {clarificationQuestions.map((question) => (
+                      <article key={question.id} className="clarification-card">
+                        <strong>{question.title}</strong>
+                        <p>{question.detail}</p>
+                      </article>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {clarificationQuestions.some((question) => question.id === 'variantNote') && (
+                <label>
+                  Exact item or variant
+                  <input
+                    placeholder="Black denim 34 / SKU 1128 / low-top suede"
+                    value={form.variantNote}
+                    onChange={(event) => setForm({ ...form, variantNote: event.target.value })}
+                  />
+                </label>
+              )}
+
+              <div className="row">
+                <label>
+                  Size
+                  <input value={form.size} onChange={(event) => setForm({ ...form, size: event.target.value })} />
+                </label>
+                <label>
+                  Color
+                  <input value={form.color} onChange={(event) => setForm({ ...form, color: event.target.value })} />
+                </label>
+              </div>
+
+              <div className="row">
+                <label>
+                  Target reserve
+                  <input
+                    type="number"
+                    value={form.fundingGoal}
+                    onChange={(event) => setForm({ ...form, fundingGoal: Number(event.target.value) })}
+                  />
+                </label>
+                <label>
+                  Max price
+                  <input
+                    type="number"
+                    value={form.maxPrice}
+                    onChange={(event) => setForm({ ...form, maxPrice: Number(event.target.value) })}
+                  />
+                </label>
+              </div>
+
+              <div className="row">
+                <label>
+                  Priority
+                  <input
+                    type="number"
+                    min="1"
+                    value={form.priority}
+                    onChange={(event) => setForm({ ...form, priority: Number(event.target.value) })}
+                  />
+                </label>
+                <label>
+                  Execution route
+                  <select value={form.executionMode} onChange={(event) => setForm({ ...form, executionMode: event.target.value })}>
+                    <option value="x402_direct">x402 direct</option>
+                    <option value="gift_card_fallback">Laso gift-card fallback</option>
+                    <option value="prepaid_card_fallback">Laso prepaid fallback</option>
+                    <option value="venmo_payout_fallback">Laso Venmo payout</option>
+                    <option value="paypal_payout_fallback">Laso PayPal payout</option>
+                    <option value="manual_checkout_required">Manual checkout</option>
+                  </select>
+                </label>
+              </div>
+
+              {form.executionMode === 'x402_direct' && (
+                <label>
+                  x402 payment target URL
+                  <input
+                    placeholder="https://merchant.example/x402/checkout/session"
+                    value={form.paymentTargetUrl}
+                    onChange={(event) => setForm({ ...form, paymentTargetUrl: event.target.value })}
+                  />
+                  <span className="helper-copy">
+                    Optional advanced field. Add the exact x402 endpoint when this item has a machine-payable checkout target.
+                    If you pick gift-card fallback or manual checkout, the worker will not use x402.
+                  </span>
+                </label>
+              )}
+
+              {form.executionMode === 'gift_card_fallback' && (
+                <>
+                  <label>
+                    Laso gift-card search query
+                    <input
+                      placeholder="nintendo, amazon, uber"
+                      value={form.fallbackSearchQuery}
+                      onChange={(event) => setForm({ ...form, fallbackSearchQuery: event.target.value })}
+                    />
+                    <span className="helper-copy">
+                      Use the brand or merchant name. If multiple Laso cards match, the worker will pause and ask for a specific product id instead of guessing.
+                    </span>
+                  </label>
+                  <div className="row">
+                    <label>
+                      Optional Laso product id
+                      <input
+                        placeholder="nintendo-eshop-for-us-account-sa"
+                        value={form.fallbackProductId}
+                        onChange={(event) => setForm({ ...form, fallbackProductId: event.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Country
+                      <input
+                        maxLength="2"
+                        placeholder="US"
+                        value={form.fallbackCountry}
+                        onChange={(event) => setForm({ ...form, fallbackCountry: event.target.value.toUpperCase() })}
+                      />
+                    </label>
+                  </div>
+                </>
+              )}
+
+              {form.executionMode === 'prepaid_card_fallback' && (
+                <div className="row">
+                  <label>
+                    Country
+                    <input
+                      maxLength="2"
+                      placeholder="US"
+                      value={form.fallbackCountry}
+                      onChange={(event) => setForm({ ...form, fallbackCountry: event.target.value.toUpperCase() })}
+                    />
+                    <span className="helper-copy">
+                      Laso prepaid cards are U.S.-only today. The worker will procure the card but not pretend the merchant checkout itself is complete.
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              {form.executionMode === 'venmo_payout_fallback' && (
+                <label>
+                  Venmo recipient phone number
+                  <input
+                    placeholder="5551234567"
+                    value={form.fallbackRecipientId}
+                    onChange={(event) => setForm({ ...form, fallbackRecipientId: event.target.value.replace(/[^0-9]/g, '').slice(0, 10) })}
+                  />
+                  <span className="helper-copy">
+                    Laso queues Venmo payouts with a 10-digit U.S. phone number. The worker will not guess this recipient.
+                  </span>
+                </label>
+              )}
+
+              {form.executionMode === 'paypal_payout_fallback' && (
+                <label>
+                  PayPal recipient email
+                  <input
+                    placeholder="buyer@example.com"
+                    value={form.fallbackRecipientId}
+                    onChange={(event) => setForm({ ...form, fallbackRecipientId: event.target.value })}
+                  />
+                  <span className="helper-copy">
+                    Laso queues PayPal payouts to the exact email address you provide.
+                  </span>
+                </label>
+              )}
+
+              <div className="button-row">
+                <button type="submit" disabled={busyAction === 'import' || busyAction === 'wallet-auth'}>
+                  {busyAction === 'import' ? 'Saving item...' : confirmLabel}
+                </button>
+                <button type="button" className="secondary" onClick={resetPreview}>
+                  Cancel preview
+                </button>
+              </div>
+            </>
+          )}
+        </form>
+      </section>
+    );
+  }
+
   if (!profile) return <div className="shell"><p>Loading Wishlist Agent...</p></div>;
 
   if (routeState.isPublic) {
@@ -1727,27 +2095,27 @@ export default function App() {
             <h1>WANT!</h1>
             <p className="auth-display">A crypto-funded personal shopper for the things you actually want.</p>
             <p className="lede">
-              Save the item, fund one treasury wallet, and approve the final cart when the shopper agent is ready to buy. Owner access starts with a Base wallet signature so the private dashboard stays tied to you instead of the browser.
+              Start the wishlist with the first product link. Preview it, answer the size and variant questions, and only then sign with Base to save the wishlist and unlock the private shopper dashboard.
             </p>
             <div className="hero-actions">
-              <button type="button" onClick={handleWalletLogin} disabled={busyAction === 'wallet-auth'}>
-                {busyAction === 'wallet-auth' ? 'Connecting wallet...' : 'WANT!'}
+              <button type="button" onClick={handleJumpToImport}>
+                Copy link to start a wish list
               </button>
               <a className="gift-link secondary-link" href={buildShareUrl(profile.shareSlug)}>
                 View gift page
               </a>
             </div>
-            <p className="auth-inline-note">Base proves the owner identity. OWS keeps the treasury wallet and spend policy separate.</p>
+            <p className="auth-inline-note">Base proves the owner identity later. OWS still keeps the treasury wallet and spend policy separate.</p>
             {!hasInjectedWallet() && (
               <p className="helper-copy">
                 No injected wallet was detected in this browser. Open the site with a Base-compatible wallet extension or embedded wallet browser first.
               </p>
             )}
           </div>
-          <div className="hero-card auth-proof">
+          <div ref={authPanelRef} className="hero-card auth-proof">
             <div className="auth-proof-copy">
-              <p className="section-kicker">Owner access</p>
-              <h2>One signature unlocks the private shopper dashboard.</h2>
+              <p className="section-kicker">Login later</p>
+              <h2>Preview the first item first. Sign in when you are ready to save it.</h2>
               <p className="subtle-copy">
                 Public gifting stays open. Only the owner controls, treasury settings, and policy tools sit behind wallet sign-in.
               </p>
@@ -1775,28 +2143,30 @@ export default function App() {
 
         {error && <div className="error-banner">{error}</div>}
 
+        {renderImportPanel({ guestMode: true })}
+
         <section className="landing-grid landing-grid-auth auth-steps">
           <article className="info-card">
             <span className="info-step">01</span>
-            <h3>Drop in the item</h3>
-            <p>Start from the real product link or screenshot so the agent can normalize the title, price, and merchant.</p>
+            <h3>Paste the first link</h3>
+            <p>Start from a real product URL so the agent can normalize the title, merchant, and price before anything is saved.</p>
           </article>
           <article className="info-card">
             <span className="info-step">02</span>
-            <h3>Fund the treasury</h3>
-            <p>Use one Base treasury wallet for the queue. The worker only moves when real funds are available.</p>
+            <h3>Answer the fit details</h3>
+            <p>Confirm the size, color, variant, and reserve while the item is still just a preview.</p>
           </article>
           <article className="info-card">
             <span className="info-step">03</span>
-            <h3>Approve the cart</h3>
-            <p>The agent can prepare the route, but the owner still approves the final cart before money moves.</p>
+            <h3>Then connect and save</h3>
+            <p>The wallet signature only appears after the first item is ready, so the flow feels like a product instead of a login wall.</p>
           </article>
         </section>
 
         <section className="panel auth-panel">
           <div className="panel-heading">
             <div>
-              <p className="section-kicker">Why this is separate</p>
+              <p className="section-kicker">Why this still matters</p>
               <h2>Login wallet in front. Managed treasury behind it.</h2>
             </div>
             <p className="subtle-copy">Your browser wallet signs the owner session. The OWS wallet stays scoped to treasury, policy, and execution so the agent never spends from your personal wallet directly.</p>
@@ -1804,7 +2174,7 @@ export default function App() {
           <div className="auth-panel-grid">
             <div className="summary-chip">
               <span>Identity</span>
-              <strong>Wallet signature -&gt; owner session</strong>
+              <strong>Link preview -&gt; wallet signature -&gt; owner session</strong>
             </div>
             <div className="summary-chip">
               <span>Treasury</span>
@@ -2087,7 +2457,7 @@ export default function App() {
               </span>
             </div>
             <div className="row">
-              <button type="button" onClick={handleWalletLogin} disabled={busyAction === 'wallet-auth'}>
+              <button type="button" onClick={() => handleWalletLogin()} disabled={busyAction === 'wallet-auth'}>
                 {busyAction === 'wallet-auth'
                   ? 'Connecting wallet...'
                   : (walletConnected ? 'Reconnect Base wallet' : 'Connect Base wallet')}
@@ -2284,303 +2654,7 @@ export default function App() {
           </form>
         </section>
 
-        <section ref={importPanelRef} className="panel">
-          <div className="panel-heading">
-            <div>
-              <p className="section-kicker">Import flow</p>
-              <h2>Preview, then confirm</h2>
-            </div>
-            <p className="subtle-copy">Use Firecrawl to preview the item, then confirm the budget and variant before saving it to the queue.</p>
-          </div>
-          <form className="stack" onSubmit={preview ? handleConfirmImport : handlePreview}>
-            <div className="intake-header">
-              <div>
-                <strong>Start with a product link</strong>
-                <p className="helper-copy">
-                  Phase 1 is links-first. Screenshot intake is scaffolded toward Phase 2, but the primary story today is a clean product-link workflow and crypto-funded treasury.
-                </p>
-              </div>
-                <div className="mode-grid intake-grid">
-                  <button
-                    type="button"
-                    className={`mode-option ${intakeMode === 'link' ? 'mode-option-active' : ''}`}
-                    onClick={() => handleIntakeModeChange('link')}
-                  >
-                    <span className="mode-title">Product link</span>
-                    <span className="mode-copy">Primary path. Best when you have the listing URL.</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`mode-option ${intakeMode === 'screenshot' ? 'mode-option-active' : ''}`}
-                    onClick={() => handleIntakeModeChange('screenshot')}
-                  >
-                    <span className="mode-title">Screenshot or image</span>
-                    <span className="mode-copy">Phase 2 path. Scaffolded now so the product can grow into mobile capture cleanly.</span>
-                  </button>
-                </div>
-              </div>
-
-            {intakeMode === 'link' ? (
-              <label>
-                Product URL
-                <input
-                  placeholder="https://merchant.com/product"
-                  value={form.sourceUrl}
-                  onChange={(event) => handleSourceUrlChange(event.target.value)}
-                />
-              </label>
-            ) : (
-              <div className="uploader">
-                <div className="uploader-copy">
-                  <strong>Drop in a screenshot</strong>
-                  <p className="helper-copy">
-                    The screenshot flow is lightweight for now. I will use your image plus a couple quick clarifications before saving.
-                  </p>
-                </div>
-                <label className="upload-button">
-                  <span>{screenshotName || 'Choose screenshot'}</span>
-                  <input type="file" accept="image/*" capture="environment" onChange={handleScreenshotChange} />
-                </label>
-                {screenshotPreviewUrl && (
-                  <article className="preview-card preview-card-inline">
-                    <img src={screenshotPreviewUrl} alt={screenshotName || 'Wishlist screenshot'} />
-                    <div className="preview-copy">
-                      <div className="card-topline">
-                        <span>Screenshot intake</span>
-                        <span>{screenshotName || 'Image attached'}</span>
-                      </div>
-                      <h3>{form.variantNote || 'I will ask a few follow-ups before saving this.'}</h3>
-                      <p>Links are still the primary path. This screenshot flow keeps the assistant mobile-friendly when a link is unavailable.</p>
-                    </div>
-                  </article>
-                )}
-              </div>
-            )}
-
-            {!preview && (
-              <button
-                type="submit"
-                disabled={(intakeMode === 'link' ? !form.sourceUrl : !screenshotPreviewUrl) || busyAction === 'preview'}
-              >
-                {busyAction === 'preview' ? 'Scraping preview...' : 'Preview item'}
-              </button>
-            )}
-
-            {preview && (
-              <>
-                <article className="preview-card">
-                  {preview.imageUrl ? (
-                    <img src={preview.imageUrl} alt={preview.normalizedTitle || preview.title || 'Wishlist preview'} />
-                  ) : (
-                    <div className="image-fallback">Preview</div>
-                  )}
-                  <div className="preview-copy">
-                    <div className="card-topline">
-                      <span>{preview.merchant || 'merchant pending'}</span>
-                      <span>{formatMoney(preview.currentPrice, preview.currency || 'USD')}</span>
-                    </div>
-                    <h3>{preview.normalizedTitle || preview.title || 'Untitled item'}</h3>
-                    <p>
-                      Firecrawl preview ready. Detected size {preview.detectedSize || profile.jeansSize}, detected color {preview.detectedColor || 'Blue'}.
-                    </p>
-                  </div>
-                </article>
-
-                {clarificationQuestions.length > 0 && (
-                  <div className="clarification-panel">
-                    <div className="panel-heading">
-                      <div>
-                        <p className="section-kicker">Assistant follow-up</p>
-                        <h3>A few quick clarifications</h3>
-                      </div>
-                      <p className="subtle-copy">I only need the fields that were unclear or missing.</p>
-                    </div>
-                    <div className="clarification-list">
-                      {clarificationQuestions.map((question) => (
-                        <article key={question.id} className="clarification-card">
-                          <strong>{question.title}</strong>
-                          <p>{question.detail}</p>
-                        </article>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {clarificationQuestions.some((question) => question.id === 'variantNote') && (
-                  <label>
-                    Exact item or variant
-                    <input
-                      placeholder="Black denim 34 / SKU 1128 / low-top suede"
-                      value={form.variantNote}
-                      onChange={(event) => setForm({ ...form, variantNote: event.target.value })}
-                    />
-                  </label>
-                )}
-
-                <div className="row">
-                  <label>
-                    Size
-                    <input value={form.size} onChange={(event) => setForm({ ...form, size: event.target.value })} />
-                  </label>
-                  <label>
-                    Color
-                    <input value={form.color} onChange={(event) => setForm({ ...form, color: event.target.value })} />
-                  </label>
-                </div>
-
-                <div className="row">
-                  <label>
-                    Target reserve
-                    <input
-                      type="number"
-                      value={form.fundingGoal}
-                      onChange={(event) => setForm({ ...form, fundingGoal: Number(event.target.value) })}
-                    />
-                  </label>
-                  <label>
-                    Max price
-                    <input
-                      type="number"
-                      value={form.maxPrice}
-                      onChange={(event) => setForm({ ...form, maxPrice: Number(event.target.value) })}
-                    />
-                  </label>
-                </div>
-
-                <div className="row">
-                  <label>
-                    Priority
-                    <input
-                      type="number"
-                      min="1"
-                      value={form.priority}
-                      onChange={(event) => setForm({ ...form, priority: Number(event.target.value) })}
-                    />
-                  </label>
-                  <label>
-                    Execution route
-                    <select value={form.executionMode} onChange={(event) => setForm({ ...form, executionMode: event.target.value })}>
-                      <option value="x402_direct">x402 direct</option>
-                      <option value="gift_card_fallback">Laso gift-card fallback</option>
-                      <option value="prepaid_card_fallback">Laso prepaid fallback</option>
-                      <option value="venmo_payout_fallback">Laso Venmo payout</option>
-                      <option value="paypal_payout_fallback">Laso PayPal payout</option>
-                      <option value="manual_checkout_required">Manual checkout</option>
-                    </select>
-                  </label>
-                </div>
-
-                {form.executionMode === 'x402_direct' && (
-                  <label>
-                    x402 payment target URL
-                    <input
-                      placeholder="https://merchant.example/x402/checkout/session"
-                      value={form.paymentTargetUrl}
-                      onChange={(event) => setForm({ ...form, paymentTargetUrl: event.target.value })}
-                    />
-                    <span className="helper-copy">
-                      Optional advanced field. Add the exact x402 endpoint when this item has a machine-payable checkout target.
-                      If you pick gift-card fallback or manual checkout, the worker will not use x402.
-                    </span>
-                  </label>
-                )}
-
-                {form.executionMode === 'gift_card_fallback' && (
-                  <>
-                    <label>
-                      Laso gift-card search query
-                      <input
-                        placeholder="nintendo, amazon, uber"
-                        value={form.fallbackSearchQuery}
-                        onChange={(event) => setForm({ ...form, fallbackSearchQuery: event.target.value })}
-                      />
-                      <span className="helper-copy">
-                        Use the brand or merchant name. If multiple Laso cards match, the worker will pause and ask for a specific product id instead of guessing.
-                      </span>
-                    </label>
-                    <div className="row">
-                      <label>
-                        Optional Laso product id
-                        <input
-                          placeholder="nintendo-eshop-for-us-account-sa"
-                          value={form.fallbackProductId}
-                          onChange={(event) => setForm({ ...form, fallbackProductId: event.target.value })}
-                        />
-                      </label>
-                      <label>
-                        Country
-                        <input
-                          maxLength="2"
-                          placeholder="US"
-                          value={form.fallbackCountry}
-                          onChange={(event) => setForm({ ...form, fallbackCountry: event.target.value.toUpperCase() })}
-                        />
-                      </label>
-                    </div>
-                  </>
-                )}
-
-                {form.executionMode === 'prepaid_card_fallback' && (
-                  <div className="row">
-                    <label>
-                      Country
-                      <input
-                        maxLength="2"
-                        placeholder="US"
-                        value={form.fallbackCountry}
-                        onChange={(event) => setForm({ ...form, fallbackCountry: event.target.value.toUpperCase() })}
-                      />
-                      <span className="helper-copy">
-                        Laso prepaid cards are U.S.-only today. The worker will procure the card but not pretend the merchant checkout itself is complete.
-                      </span>
-                    </label>
-                  </div>
-                )}
-
-                {form.executionMode === 'venmo_payout_fallback' && (
-                  <label>
-                    Venmo recipient phone number
-                    <input
-                      placeholder="5551234567"
-                      value={form.fallbackRecipientId}
-                      onChange={(event) => setForm({ ...form, fallbackRecipientId: event.target.value.replace(/[^0-9]/g, '').slice(0, 10) })}
-                    />
-                    <span className="helper-copy">
-                      Laso queues Venmo payouts with a 10-digit U.S. phone number. The worker will not guess this recipient.
-                    </span>
-                  </label>
-                )}
-
-                {form.executionMode === 'paypal_payout_fallback' && (
-                  <label>
-                    PayPal recipient email
-                    <input
-                      placeholder="buyer@example.com"
-                      value={form.fallbackRecipientId}
-                      onChange={(event) => setForm({ ...form, fallbackRecipientId: event.target.value })}
-                    />
-                    <span className="helper-copy">
-                      Laso queues PayPal payouts to the exact email address you provide.
-                    </span>
-                  </label>
-                )}
-
-                <div className="button-row">
-                  <button type="submit" disabled={busyAction === 'import'}>
-                    {busyAction === 'import'
-                      ? 'Saving item...'
-                      : clarificationQuestions.length > 0
-                        ? 'Save with clarifications'
-                        : 'Confirm + add to queue'}
-                  </button>
-                  <button type="button" className="secondary" onClick={resetPreview}>
-                    Cancel preview
-                  </button>
-                </div>
-              </>
-            )}
-          </form>
-        </section>
+        {renderImportPanel()}
       </main>
 
       <section className="panel full-width">

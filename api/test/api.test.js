@@ -893,6 +893,46 @@ test('production mode requires a valid session token for private API routes', as
   assert.equal(authenticated.body.email, 'prod@example.com');
 });
 
+test('production mode still allows unauthenticated item preview before wallet sign-in', async () => {
+  const app = await createTestApp({
+    env: {
+      NODE_ENV: 'production',
+      SESSION_SECRET: 'prod-session-secret',
+      WALLET_AUTH_SECRET: 'prod-wallet-auth-secret',
+    },
+  });
+
+  const preview = await json(app, '/api/wishlist/items/preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+    }),
+  });
+
+  assert.equal(preview.status, 200);
+  assert.equal(preview.body.status, 'draft');
+  assert.equal(preview.body.desiredVariant.size, '34');
+
+  const saveAttempt = await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+      size: '34',
+      color: 'Blue',
+      confirmAnswers: true,
+      maxPrice: 90,
+      fundingGoal: 88,
+    }),
+  });
+
+  assert.equal(saveAttempt.status, 401);
+  assert.equal(saveAttempt.body.reason, 'missing_or_invalid_session');
+});
+
 test('production mode disables anonymous session bootstrap by default', async () => {
   const app = await createTestApp({
     env: {

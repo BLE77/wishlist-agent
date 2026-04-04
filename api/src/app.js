@@ -30,6 +30,11 @@ import {
 } from './lib/wishlist.js';
 
 const NOTIFICATION_CHANNEL_KEYS = ['inApp', 'xmtp', 'sms', 'push'];
+const PREVIEW_PROFILE_FALLBACK = Object.freeze({
+  jeansSize: '34',
+  shirtSize: 'L',
+  shoeSize: '11',
+});
 
 function parseBool(value, fallback = false) {
   if (value === null || value === undefined) return fallback;
@@ -1199,6 +1204,8 @@ export async function createApp({
     const isPublicRoute = (path === '/api/session/bootstrap' && allowGuestBootstrap)
       || path === '/api/auth/wallet/challenge'
       || path === '/api/auth/wallet/verify'
+      || path === '/api/wishlist/items/preview'
+      || path === '/api/wishlist/items/import'
       || path.startsWith('/api/public/')
       || path === '/api/integrations/allium/webhook';
     const session = sessionManager.readFromRequest(c);
@@ -1764,9 +1771,9 @@ export async function createApp({
   });
 
   app.post('/api/wishlist/items/preview', async (c) => {
-    const userId = getUserId(c, defaultUserId);
     const body = await c.req.json();
-    const profile = await storage.getProfile(userId);
+    const userId = sanitizeUserId(c.get('sessionUserId'));
+    const profile = userId ? await storage.getProfile(userId) : PREVIEW_PROFILE_FALLBACK;
     const result = await createPreview({ body, profile, scrapeProductPage });
 
     if (result.error) {
@@ -1777,9 +1784,9 @@ export async function createApp({
   });
 
   app.post('/api/wishlist/items/import', async (c) => {
-    const userId = getUserId(c, defaultUserId);
     const body = await c.req.json();
-    const profile = await storage.getProfile(userId);
+    const userId = sanitizeUserId(c.get('sessionUserId'));
+    const profile = userId ? await storage.getProfile(userId) : PREVIEW_PROFILE_FALLBACK;
     const result = await createPreview({ body, profile, scrapeProductPage });
 
     if (result.error) {
