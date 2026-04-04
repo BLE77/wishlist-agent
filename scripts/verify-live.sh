@@ -57,6 +57,7 @@ if [[ "${WISHLIST_AGENT_FULL_SMOKE:-}" == "true" ]]; then
   API_URL="$API_URL" node - <<'EOF'
 const apiUrl = process.env.API_URL;
 const userId = `smoke-${Date.now()}`;
+const treasuryAsset = process.env.WISHLIST_AGENT_SMOKE_TREASURY_ASSET || 'RLUSD';
 
 function print(key, value) {
   console.log(`${key}=${value}`);
@@ -87,12 +88,13 @@ async function request(path, options = {}, token = null) {
 
 const bootstrap = await request('/api/session/bootstrap', {
   method: 'POST',
-  body: JSON.stringify({ userId }),
+  body: JSON.stringify({ userId, treasuryAsset }),
 });
 if (![200, 201].includes(bootstrap.status)) {
   throw new Error(`bootstrap_failed:${bootstrap.status}`);
 }
 print('smoke_user_id', userId);
+print('smoke_bootstrap_treasury_asset', treasuryAsset);
 
 const token = bootstrap.body?.session?.token;
 if (!token) {
