@@ -943,6 +943,7 @@ export default function App() {
   const [screenshotName, setScreenshotName] = useState('');
   const [localScreenshotItems, setLocalScreenshotItems] = useState(() => loadLocalScreenshotItems());
   const [fundAmounts, setFundAmounts] = useState({});
+  const [reconcileForm, setReconcileForm] = useState({ amount: '', txHash: '' });
   const [error, setError] = useState('');
   const [busyAction, setBusyAction] = useState('');
   const [routeState] = useState(() => getRouteState());
@@ -1415,6 +1416,41 @@ export default function App() {
     }
   }
 
+  async function handleReconcileTreasury(event) {
+    event.preventDefault();
+    setError('');
+    setBusyAction('reconcile-treasury');
+
+    try {
+      const amount = Number(reconcileForm.amount || 0);
+      if (!(amount > 0)) {
+        throw new Error('Enter the amount of crypto that actually landed in the treasury.');
+      }
+
+      const response = await request('/api/treasury/reconcile', {
+        method: 'POST',
+        body: JSON.stringify({
+          amount,
+          txHash: String(reconcileForm.txHash || '').trim() || null,
+          provider: 'crypto',
+          reconciledBy: 'owner_dashboard',
+        }),
+      });
+
+      setShareMessage(
+        response?.walletContext?.availableBalance !== undefined
+          ? `Treasury reconciled. Available balance is now ${formatMoney(response.walletContext.availableBalance)}.`
+          : 'Treasury reconciled.',
+      );
+      setReconcileForm({ amount: '', txHash: '' });
+      await load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyAction('');
+    }
+  }
+
   if (!profile) return <div className="shell"><p>Loading Wishlist Agent...</p></div>;
 
   if (routeState.isPublic) {
@@ -1518,6 +1554,51 @@ export default function App() {
           : 'This is the visible funding path, but the treasury wallet is still provisioning so deposits are not ready yet.'}
         onCopyTreasuryAddress={handleCopyTreasuryAddress}
       />
+
+      <section className="panel full-width">
+        <div className="panel-heading">
+          <div>
+            <p className="section-kicker">Reconcile</p>
+            <h2>Record a confirmed deposit</h2>
+          </div>
+          <p className="subtle-copy">
+            Until automatic onchain detection is configured, confirm the amount that landed in the treasury so the worker can use the real balance.
+          </p>
+        </div>
+        <form className="stack" onSubmit={handleReconcileTreasury}>
+          <label>
+            Deposit amount
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              placeholder="25"
+              value={reconcileForm.amount}
+              onChange={(event) => setReconcileForm((current) => ({ ...current, amount: event.target.value }))}
+            />
+          </label>
+          <label>
+            Transaction hash
+            <input
+              type="text"
+              placeholder="Optional tx hash"
+              value={reconcileForm.txHash}
+              onChange={(event) => setReconcileForm((current) => ({ ...current, txHash: event.target.value }))}
+            />
+          </label>
+          <div className="button-row">
+            <button
+              type="submit"
+              disabled={!treasuryContext?.fundingAddress || busyAction === 'reconcile-treasury'}
+            >
+              {busyAction === 'reconcile-treasury' ? 'Reconciling...' : 'Reconcile treasury deposit'}
+            </button>
+          </div>
+          <p className="inline-note">
+            This updates the wallet balance snapshot and unlocks the next execution attempt without pretending the treasury was funded automatically.
+          </p>
+        </form>
+      </section>
 
       <section className="panel full-width treasury-panel">
         <div className="panel-heading">
