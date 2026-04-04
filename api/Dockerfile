@@ -15,4 +15,4 @@ COPY scripts/apply-schema.js ./scripts/apply-schema.js
 
 ENV NODE_ENV=production
 
-CMD ["npm", "start"]
+CMD ["node", "src/index.js"]
