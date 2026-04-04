@@ -316,7 +316,7 @@ async function ensureProvisionedWalletContext({ storage, owsService, userId, for
     storage.getWalletContext(userId),
   ]);
 
-  const expectedTreasuryAsset = profile.treasuryAsset || walletContext.treasuryAsset || 'RLUSD';
+  const expectedTreasuryAsset = profile.treasuryAsset || walletContext.treasuryAsset || 'USDC';
   const expectedChainId = deriveOwsChainId(expectedTreasuryAsset);
   const hasRealFundingAddress = Boolean(walletContext.fundingAddress && !walletContext.fundingAddress.includes('demo'));
   const hasRealWallet = Boolean(walletContext.owsWalletId && !walletContext.owsWalletId.includes('demo'));
@@ -385,7 +385,7 @@ function normalizeNotificationChannelKey(value) {
   return null;
 }
 
-function isX402CompatibleTreasuryChain(treasuryAsset = 'RLUSD') {
+function isX402CompatibleTreasuryChain(treasuryAsset = 'USDC') {
   return String(treasuryAsset || '').trim().toUpperCase() === 'USDC';
 }
 
@@ -399,7 +399,7 @@ function buildTreasuryIntegration({ profile = {}, walletContext = {} } = {}) {
   const hasSpendContext = Boolean(walletContext?.fundingAddress && walletContext?.owsWalletId && walletContext?.agentApiKeyId);
   const x402Compatible = chainId
     ? isX402CompatibleChainId(chainId)
-    : isX402CompatibleTreasuryChain(profile.treasuryAsset || 'RLUSD');
+    : isX402CompatibleTreasuryChain(profile.treasuryAsset || 'USDC');
 
   return {
     rail: profile.treasuryAsset === 'USDC' ? 'USDC_BASE' : 'RLUSD_XRPL',
@@ -434,7 +434,7 @@ function buildIntegrationStatus({ env = process.env, profile = {}, walletContext
       },
       ripple: {
         configured: true,
-        treasuryAsset: profile.treasuryAsset || 'RLUSD',
+        treasuryAsset: profile.treasuryAsset || 'USDC',
       },
       xmtp: {
         configured: notifications.integrations.xmtp.configured,
@@ -469,7 +469,7 @@ function buildExecutionSummary({ item, walletContext = {} }) {
   const spendContextReady = hasRealSpendContext(walletContext);
   const x402CompatibleNetwork = walletContext?.chainId
     ? isX402CompatibleChainId(walletContext.chainId)
-    : isX402CompatibleTreasuryChain(item.treasuryAsset || walletContext.treasuryAsset || 'RLUSD');
+    : isX402CompatibleTreasuryChain(item.treasuryAsset || walletContext.treasuryAsset || 'USDC');
   const directProvider = item.paymentRail === 'mpp' ? 'mpp' : 'x402';
   const directReady = Boolean(item.executionMode === EXECUTION_MODES.X402_DIRECT && item.paymentTargetUrl);
   const fallbackAvailable = Boolean(item.fallbackProvider);

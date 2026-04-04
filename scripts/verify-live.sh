@@ -57,7 +57,7 @@ if [[ "${WISHLIST_AGENT_FULL_SMOKE:-}" == "true" ]]; then
   API_URL="$API_URL" node - <<'EOF'
 const apiUrl = process.env.API_URL;
 const userId = `smoke-${Date.now()}`;
-const treasuryAsset = process.env.WISHLIST_AGENT_SMOKE_TREASURY_ASSET || 'RLUSD';
+const treasuryAsset = process.env.WISHLIST_AGENT_SMOKE_TREASURY_ASSET || 'USDC';
 
 function print(key, value) {
   console.log(`${key}=${value}`);

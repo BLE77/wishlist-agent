@@ -78,7 +78,7 @@ export function createDefaultProfile(userId = DEMO_USER_ID) {
     shirtSize: 'L',
     shoeSize: '11',
     walletMode: 'OWS',
-    treasuryAsset: 'RLUSD',
+    treasuryAsset: 'USDC',
     purchaseMode: PURCHASE_MODES.PRIORITY_QUEUE,
     focusItemId: null,
     visibility: 'private',
@@ -111,7 +111,7 @@ export function createDefaultProfile(userId = DEMO_USER_ID) {
   };
 }
 
-export function createDefaultWalletContext(userId = DEMO_USER_ID, treasuryAsset = 'RLUSD') {
+export function createDefaultWalletContext(userId = DEMO_USER_ID, treasuryAsset = 'USDC') {
   return {
     userId,
     owsWalletId: defaultWalletId(userId),

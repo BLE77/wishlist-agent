@@ -452,6 +452,10 @@ test('profile update persists public share settings and notification preferences
 test('profile update re-provisions the wallet context when the treasury asset changes', async () => {
   const storage = new MemoryStorage();
   await storage.initialize();
+  await storage.upsertProfile('demo-user', {
+    userId: 'demo-user',
+    treasuryAsset: 'RLUSD',
+  });
   await storage.upsertWalletContext('demo-user', {
     userId: 'demo-user',
     fundingAddress: 'rExistingFundingAddress',
@@ -575,9 +579,9 @@ test('health and setup endpoints expose the OWS treasury-wallet-policy-agent mod
 
   const health = await json(app, '/health', { method: 'GET' });
   assert.equal(health.status, 200);
-  assert.equal(health.body.integrations.treasury.rail, 'RLUSD_XRPL');
-  assert.equal(health.body.integrations.treasury.x402Compatible, false);
-  assert.equal(health.body.integrations.treasury.executionState, 'blocked_unsupported_network');
+  assert.equal(health.body.integrations.treasury.rail, 'USDC_BASE');
+  assert.equal(health.body.integrations.treasury.x402Compatible, true);
+  assert.equal(health.body.integrations.treasury.executionState, 'compatible_requires_item_target');
   assert.equal(health.body.integrations.notifications.channels.inApp.live, true);
   assert.equal(health.body.integrations.notifications.channels.xmtp.live, true);
   assert.equal(health.body.notifications.channels.xmtp.ready, true);
@@ -642,7 +646,7 @@ test('ows provisioning creates a per-user treasury wallet context when live prov
         'Wallet created: wallet-demo-user',
         'Name:           demo-user-treasury',
         '',
-        '  xrpl:mainnet → rDemoUserTreasury',
+        '  eip155 → 0xDemoUserTreasury',
       ].join('\n'),
       stderr: '',
     }],
@@ -699,7 +703,7 @@ test('ows provisioning creates a per-user treasury wallet context when live prov
   assert.equal(response.status, 201);
   assert.equal(response.body.provisioned, true);
   assert.equal(response.body.walletContext.owsWalletId, 'wallet-demo-user');
-  assert.equal(response.body.walletContext.fundingAddress, 'rDemoUserTreasury');
+  assert.equal(response.body.walletContext.fundingAddress, '0xDemoUserTreasury');
   assert.equal(response.body.walletContext.agentApiKeyId, 'key-demo-user');
   assert.equal(response.body.walletContext.walletSecret, undefined);
   assert.equal(response.body.ows.runtime.tokenPresent, true);
@@ -770,9 +774,9 @@ test('public wishlist endpoint exposes a safe ordered view only for confirmed it
   assert.equal(publicResponse.body.profile.notificationsEnabled, true);
   assert.equal(publicResponse.body.profile.surpriseModeEnabled, true);
   assert.equal(publicResponse.body.profile.walletContext.fundingAddress, 'treasury-demo-address');
-  assert.equal(publicResponse.body.profile.walletContext.chainId, 'xrpl:mainnet');
+  assert.equal(publicResponse.body.profile.walletContext.chainId, 'eip155:8453');
   assert.equal(publicResponse.body.profile.walletContext.lastKnownBalance, undefined);
-  assert.equal(publicResponse.body.treasuryIntegration.executionState, 'blocked_unsupported_network');
+  assert.equal(publicResponse.body.treasuryIntegration.executionState, 'compatible_requires_item_target');
   assert.equal(publicResponse.body.profile.shippingAddress, undefined);
   assert.equal(publicResponse.body.items.length, 1);
   assert.equal(publicResponse.body.items[0].amountRemaining, 68);

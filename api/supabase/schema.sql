@@ -14,7 +14,7 @@ create table if not exists profiles (
   shirt_size text,
   shoe_size text,
   wallet_mode text not null default 'OWS',
-  treasury_asset text not null default 'RLUSD',
+  treasury_asset text not null default 'USDC',
   purchase_mode text not null default 'priority_queue',
   focus_item_id text,
   visibility text not null default 'private',

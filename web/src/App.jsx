@@ -30,7 +30,7 @@ const DEFAULT_PROFILE = {
   shirtSize: 'L',
   shoeSize: '11',
   walletMode: 'OWS',
-  treasuryAsset: 'RLUSD',
+  treasuryAsset: 'USDC',
   purchaseMode: 'priority_queue',
   focusItemId: null,
   notificationsEnabled: true,
