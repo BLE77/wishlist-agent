@@ -899,6 +899,51 @@ test('sync_wallet reconciles generic funding events and queues evaluation when t
   assert.ok(snapshot.jobs.find((job) => job.jobType === 'evaluate_items' && job.state === 'pending'));
 });
 
+test('scanTreasuryBalances records a detected Base USDC deposit and queues sync_wallet', async () => {
+  const repository = new MemoryWorkerRepository(createSeed({
+    jobs: [],
+    fundingEvents: [],
+    auditLogs: [],
+    walletContext: {
+      userId: 'demo-user',
+      owsWalletId: 'ows-demo-wallet',
+      agentApiKeyId: 'ows_key_demo_shopper',
+      chainId: 'eip155:8453',
+      treasuryAsset: 'USDC',
+      fundingAddress: '0x1234567890abcdef1234567890abcdef12345678',
+      availableBalance: 1,
+      lastKnownBalance: 1,
+    },
+  }));
+  const now = () => new Date('2026-04-03T21:31:00.000Z');
+  const worker = createWorkerService({
+    repository,
+    now,
+    logger: { info() {} },
+    treasuryMonitor: {
+      async detectBalance() {
+        return {
+          status: 'ok',
+          detectedBalance: 4.5,
+          provider: 'base_rpc',
+        };
+      },
+    },
+  });
+
+  const detected = await worker.scanTreasuryBalances();
+  const snapshot = repository.snapshot();
+
+  assert.equal(detected, 1);
+  assert.equal(snapshot.walletContext.lastKnownBalance, 4.5);
+  assert.equal(snapshot.walletContext.availableBalance, 4.5);
+  assert.equal(snapshot.fundingEvents.length, 1);
+  assert.equal(snapshot.fundingEvents[0].type, 'crypto_detected');
+  assert.equal(snapshot.fundingEvents[0].provider, 'base_rpc');
+  assert.equal(snapshot.jobs.some((job) => job.jobType === 'sync_wallet' && job.state === 'pending'), true);
+  assert.equal(snapshot.auditLogs[0].eventType, 'treasury_balance_detected');
+});
+
 test('refresh_source_monitoring updates the link item and requeues evaluation when price changes', async () => {
   const repository = new MemoryWorkerRepository(createSeed({
     items: [

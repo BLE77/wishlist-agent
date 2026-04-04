@@ -333,6 +333,70 @@ export class PostgresWorkerRepository {
     };
   }
 
+  async getWalletContext(userId = this.defaultUserId) {
+    const { rows } = await this.query(
+      `select * from wallet_contexts where user_id = $1 limit 1`,
+      [userId],
+    );
+    return rows[0] ? fromWalletContextRow(rows[0]) : null;
+  }
+
+  async listWalletContexts() {
+    const { rows } = await this.query(
+      `select * from wallet_contexts
+       where funding_address is not null
+       order by updated_at desc nulls last, created_at desc nulls last`,
+    );
+    return rows.map(fromWalletContextRow);
+  }
+
+  async updateWalletContext(userId, patch = {}) {
+    const current = await this.getWalletContext(userId);
+    if (!current) return null;
+
+    const next = {
+      ...current,
+      ...patch,
+      userId,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const { rows } = await this.query(
+      `update wallet_contexts set
+         ows_wallet_id = $2,
+         agent_api_key_id = $3,
+         wallet_name = $4,
+         wallet_secret = $5,
+         wallet_secret_kind = $6,
+         funding_address = $7,
+         chain_id = $8,
+         treasury_asset = $9,
+         last_known_balance = $10,
+         available_balance = $11,
+         last_synced_at = $12,
+         updated_at = $13
+       where user_id = $1
+       returning *`,
+      [
+        userId,
+        next.owsWalletId,
+        next.agentApiKeyId,
+        next.walletName,
+        next.walletSecret,
+        next.walletSecretKind,
+        next.fundingAddress,
+        next.chainId,
+        next.treasuryAsset,
+        next.lastKnownBalance,
+        next.availableBalance,
+        next.lastSyncedAt,
+        next.updatedAt,
+      ],
+    );
+
+    return rows[0] ? fromWalletContextRow(rows[0]) : null;
+  }
+
   async getWishlistItem({ userId, itemId }) {
     const { rows } = await this.query(
       `select * from wishlist_items where user_id = $1 and id = $2 limit 1`,

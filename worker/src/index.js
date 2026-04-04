@@ -5,6 +5,7 @@ import { PostgresWorkerRepository } from './lib/postgresRepository.js';
 import { createNotificationAdapterFromEnv } from './lib/notificationAdapter.js';
 import { createPaymentAdapterFromEnv } from './lib/paymentAdapter.js';
 import { createWorkerRepositoryFromEnv } from './lib/repositoryFactory.js';
+import { createTreasuryMonitorFromEnv } from './lib/treasuryMonitor.js';
 import { createWorkerService } from './lib/workerService.js';
 
 function createDemoSeed() {
@@ -79,14 +80,16 @@ async function main() {
     repository,
     paymentAdapter: createPaymentAdapterFromEnv(process.env),
     notificationAdapter: createNotificationAdapterFromEnv(process.env),
+    treasuryMonitor: createTreasuryMonitorFromEnv(process.env),
     workerId,
   });
   const pollIntervalMs = Number(process.env.WORKER_POLL_INTERVAL_MS || 15000);
   const runOnceOnly = process.env.WORKER_RUN_ONCE === '1';
 
   do {
+    const detected = await worker.scanTreasuryBalances();
     const processed = await worker.runOnce();
-    console.log(`[worker:${workerId}] processed ${processed} job(s)`);
+    console.log(`[worker:${workerId}] processed ${processed} job(s); detected ${detected} treasury update(s)`);
 
     if (process.env.WORKER_DEMO_SNAPSHOT === '1') {
       if (typeof repository.snapshot === 'function') {

@@ -15,6 +15,7 @@ import { resolveWalletScope, summarizeWalletScope } from './walletScope.js';
 
 const DEFAULT_JOB_LIMIT = 5;
 const DEFAULT_RETRY_DELAY_MS = 60_000;
+const TREASURY_BALANCE_EPSILON = 0.000001;
 
 function isAwaitingOnchainFundsResult(result = {}) {
   if (!result || typeof result !== 'object') return false;
@@ -79,6 +80,7 @@ export function createWorkerService({
   repository,
   paymentAdapter = new NoopPaymentAdapter(),
   notificationAdapter = new NoopNotificationAdapter(),
+  treasuryMonitor = null,
   sourceMonitor = createSourceMonitor(),
   logger = console,
   workerId = `wishlist-worker-${randomUUID().slice(0, 8)}`,
@@ -97,6 +99,93 @@ export function createWorkerService({
     }
 
     return jobs.length;
+  }
+
+  async function scanTreasuryBalances() {
+    if (!treasuryMonitor?.detectBalance || !repository.listWalletContexts || !repository.updateWalletContext) {
+      return 0;
+    }
+
+    const walletContexts = await repository.listWalletContexts();
+    let detectedCount = 0;
+
+    for (const walletContext of walletContexts) {
+      const detection = await treasuryMonitor.detectBalance(walletContext);
+      if (detection.status !== 'ok') continue;
+
+      const previousBalance = Number(walletContext.lastKnownBalance || 0);
+      const detectedBalance = Number(detection.detectedBalance || 0);
+      const balanceDelta = Number((detectedBalance - previousBalance).toFixed(6));
+
+      if (!(balanceDelta > TREASURY_BALANCE_EPSILON)) {
+        continue;
+      }
+
+      detectedCount += 1;
+      const timestamp = now().toISOString();
+      const nextWalletContext = await repository.updateWalletContext(walletContext.userId, {
+        lastKnownBalance: detectedBalance,
+        availableBalance: Number((Number(walletContext.availableBalance || 0) + balanceDelta).toFixed(6)),
+        lastSyncedAt: timestamp,
+      });
+
+      const fundingEvent = await repository.createFundingEvent({
+        userId: walletContext.userId,
+        itemId: null,
+        type: 'crypto_detected',
+        amount: balanceDelta,
+        asset: walletContext.treasuryAsset,
+        txHash: null,
+        provider: detection.provider || 'base_rpc',
+        externalRef: `${detection.provider || 'base_rpc'}:${walletContext.fundingAddress}:${detectedBalance}`,
+        metadata: {
+          source: 'automatic_treasury_monitor',
+          previousBalance,
+          detectedBalance,
+          chainId: walletContext.chainId,
+          fundingAddress: walletContext.fundingAddress,
+        },
+        createdAt: timestamp,
+      });
+
+      await repository.appendAuditLog({
+        userId: walletContext.userId,
+        itemId: null,
+        eventType: 'treasury_balance_detected',
+        detail: `Detected ${balanceDelta.toFixed(2)} ${walletContext.treasuryAsset} onchain for ${walletContext.fundingAddress}.`,
+        metadata: {
+          previousBalance,
+          detectedBalance,
+          balanceDelta,
+          provider: detection.provider || 'base_rpc',
+          fundingEventId: fundingEvent.id,
+          walletScope: summarizeWalletScope({ walletContext: nextWalletContext || walletContext }),
+        },
+        createdAt: timestamp,
+      });
+
+      const syncQueued = await repository.hasOpenJob?.({
+        userId: walletContext.userId,
+        jobType: 'sync_wallet',
+      });
+
+      if (!syncQueued) {
+        await repository.enqueueJob({
+          userId: walletContext.userId,
+          itemId: null,
+          jobType: 'sync_wallet',
+          payload: {
+            reason: 'automatic_treasury_monitor',
+            fundingEventId: fundingEvent.id,
+            detectedBalance,
+            provider: detection.provider || 'base_rpc',
+          },
+          runAt: timestamp,
+        });
+      }
+    }
+
+    return detectedCount;
   }
 
   async function processJob(job) {
@@ -960,6 +1049,7 @@ export function createWorkerService({
   return {
     workerId,
     runOnce,
+    scanTreasuryBalances,
     processJob,
   };
 }

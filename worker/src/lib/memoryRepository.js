@@ -58,6 +58,20 @@ export class MemoryWorkerRepository {
     };
   }
 
+  async getWalletContext(userId) {
+    return this.walletContext.userId === userId ? clone(this.walletContext) : null;
+  }
+
+  async listWalletContexts() {
+    return this.walletContext?.userId ? [clone(this.walletContext)] : [];
+  }
+
+  async updateWalletContext(userId, patch) {
+    if (this.walletContext.userId !== userId) return null;
+    Object.assign(this.walletContext, clone(patch), { updatedAt: new Date().toISOString() });
+    return clone(this.walletContext);
+  }
+
   async getWishlistItem({ userId, itemId }) {
     const item = this.items.find((entry) => entry.userId === userId && entry.id === itemId);
     return item ? clone(item) : null;
