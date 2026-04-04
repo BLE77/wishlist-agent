@@ -880,9 +880,9 @@ function PublicWishlistView({ profile, items, shareSlug, onFund, busyAction, sha
   const visibilityCopy = getVisibilityCopy(profile);
 
   return (
-    <div className="storefront-shell">
+    <div className="storefront-shell shell-public">
       <section className="storefront-hero">
-        <div>
+        <div className="hero-copy">
           <p className="eyebrow">Shareable wishlist</p>
           <h1>{profile.fullName ? `${profile.fullName}'s wishlist` : 'Gift this wishlist'}</h1>
           <p className="lede">
@@ -1711,8 +1711,8 @@ export default function App() {
 
   if (authRequired) {
     return (
-      <div className="shell">
-        <section className="landing-grid">
+      <div className="shell shell-auth">
+        <section className="landing-grid landing-grid-auth">
           <article className="info-card">
             <span className="info-step">01</span>
             <h3>Sign in with Base</h3>
@@ -1730,8 +1730,8 @@ export default function App() {
           </article>
         </section>
 
-        <header className="hero">
-          <div>
+        <header className="hero hero-auth">
+          <div className="hero-copy">
             <p className="eyebrow">Owner access</p>
             <h1>Connect a Base wallet to open the dashboard</h1>
             <p className="lede">
@@ -1743,7 +1743,7 @@ export default function App() {
               <span className="pill">Public page -&gt; still giftable</span>
             </div>
           </div>
-          <div className="hero-card">
+          <div className="hero-card hero-card-metrics">
             <div className="metric">
               <span>Required auth</span>
               <strong>Base wallet</strong>
@@ -1754,7 +1754,7 @@ export default function App() {
             </div>
             <div className="metric">
               <span>Treasury network</span>
-              <strong>{systemHealth?.walletContext?.chainId || 'eip155:8453'}</strong>
+              <strong>eip155:8453</strong>
             </div>
             <div className="metric">
               <span>Wallet detected</span>
@@ -1765,7 +1765,7 @@ export default function App() {
 
         {error && <div className="error-banner">{error}</div>}
 
-        <section className="panel">
+        <section className="panel auth-panel">
           <div className="panel-heading">
             <div>
               <p className="section-kicker">Sign in</p>
@@ -1789,9 +1789,9 @@ export default function App() {
   }
 
   return (
-    <div className="shell">
-      <section className="landing-strip">
-        <div>
+    <div className="shell shell-owner">
+      <section className="landing-strip landing-strip-owner">
+        <div className="hero-copy">
           <p className="eyebrow">Phase 1</p>
           <h1>Paste a link. Fund with crypto. Share a wishlist.</h1>
           <p className="lede">
@@ -1799,7 +1799,7 @@ export default function App() {
             and share a clean wishlist page that friends can fund with crypto.
           </p>
         </div>
-        <div className="landing-grid">
+        <div className="landing-grid landing-grid-owner">
           <article className="info-card">
             <span className="info-step">01</span>
             <h3>Links first</h3>
@@ -1818,8 +1818,8 @@ export default function App() {
         </div>
       </section>
 
-      <header className="hero">
-        <div>
+      <header className="hero hero-owner">
+        <div className="hero-copy">
           <p className="eyebrow">OWS Hackathon • Track 1 + Track 2</p>
           <h1>Wishlist Agent</h1>
           <p className="lede">
@@ -1831,7 +1831,7 @@ export default function App() {
             <span className="pill">Wallet balance -&gt; spend queue</span>
           </div>
         </div>
-        <div className="hero-card">
+        <div className="hero-card hero-card-metrics">
           <div className="metric">
             <span>Wallet mode</span>
             <strong>{profile.walletMode}</strong>
