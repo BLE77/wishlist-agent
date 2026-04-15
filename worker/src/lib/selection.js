@@ -41,6 +41,21 @@ function isFinalApprovalApproved(item = {}) {
   return ['approved', 'final_approved', 'ready_to_purchase', 'cleared'].includes(status);
 }
 
+function matchesWalletIdentityScope(item = {}, walletScope = {}) {
+  const itemWalletId = String(item.walletId ?? item.owsWalletId ?? '').trim() || null;
+  const itemApiCredentialId = String(item.apiCredentialId ?? item.agentApiKeyId ?? '').trim() || null;
+  const itemWalletProvider = String(item.walletProvider ?? item.walletMode ?? '').trim().toLowerCase() || null;
+  const scopeWalletId = String(walletScope.walletId ?? walletScope.owsWalletId ?? '').trim() || null;
+  const scopeApiCredentialId = String(walletScope.apiCredentialId ?? walletScope.agentApiKeyId ?? '').trim() || null;
+  const scopeWalletProvider = String(walletScope.walletProvider ?? '').trim().toLowerCase() || null;
+
+  if (itemWalletId && scopeWalletId && itemWalletId !== scopeWalletId) return false;
+  if (itemApiCredentialId && scopeApiCredentialId && itemApiCredentialId !== scopeApiCredentialId) return false;
+  if (itemWalletProvider && scopeWalletProvider && itemWalletProvider !== scopeWalletProvider) return false;
+
+  return true;
+}
+
 export function isItemAwaitingFinalApproval(item = {}) {
   return isFinalApprovalRequired(item) && !isFinalApprovalApproved(item);
 }
@@ -70,7 +85,7 @@ export function evaluateWorkerPolicy({ item, profile, walletContext }) {
     reasons.push('insufficient_wallet_balance');
   }
   if (!variantsMatch(item.desiredVariant, item.selectedVariant)) reasons.push('variant_mismatch');
-  if (item.owsWalletId && walletScope.owsWalletId && item.owsWalletId !== walletScope.owsWalletId) reasons.push('wallet_scope_mismatch');
+  if (!matchesWalletIdentityScope(item, walletScope)) reasons.push('wallet_scope_mismatch');
   if (item.treasuryAsset && walletScope.treasuryAsset && String(item.treasuryAsset).toUpperCase() !== walletScope.treasuryAsset) reasons.push('treasury_asset_mismatch');
   if (item.chainId && walletScope.chainId && item.chainId !== walletScope.chainId) reasons.push('chain_scope_mismatch');
   if (!['x402', 'mpp'].includes(item.paymentRail)) reasons.push('x402_or_mpp_required');

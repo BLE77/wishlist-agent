@@ -4,10 +4,46 @@ import assert from 'node:assert/strict';
 import {
   NoopPaymentAdapter,
   OwsCliPaymentAdapter,
+  OkxOnchainOsPaymentAdapter,
   isX402SupportedChain,
   resolveSpendReadiness,
   resolveFallbackReadiness,
 } from '../src/lib/paymentAdapter.js';
+
+function createResponse({ status = 200, body = {}, headers = {} } = {}) {
+  const normalizedHeaders = Object.fromEntries(
+    Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]),
+  );
+
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: {
+      get(name) {
+        return normalizedHeaders[String(name).toLowerCase()] ?? null;
+      },
+    },
+    async text() {
+      return typeof body === 'string' ? body : JSON.stringify(body);
+    },
+  };
+}
+
+function createX402Challenge(url) {
+  return Buffer.from(JSON.stringify({
+    x402Version: 2,
+    resource: url,
+    accepts: [
+      {
+        scheme: 'exact',
+        network: 'eip155:196',
+        amount: '1000000',
+        payTo: '0x0000000000000000000000000000000000000001',
+        asset: '0x0000000000000000000000000000000000000002',
+      },
+    ],
+  })).toString('base64');
+}
 
 test('resolveSpendReadiness marks default worker config as non-live treasury mode', () => {
   const readiness = resolveSpendReadiness({});
@@ -65,6 +101,20 @@ test('resolveSpendReadiness reports unsupported_network for XRPL treasury spend 
 
   assert.equal(readiness.state, 'unsupported_network');
   assert.equal(readiness.config.networkSupported, false);
+});
+
+test('resolveSpendReadiness keeps OKX live spend unconfigured when the OnchainOS CLI is missing', () => {
+  const readiness = resolveSpendReadiness({
+    WORKER_SPEND_MODE: 'live_ready',
+    WORKER_SPEND_PROVIDER: 'okx',
+    WORKER_TREASURY_CHAIN_ID: 'eip155:196',
+    WORKER_TREASURY_ASSET: 'USDC',
+    ONCHAINOS_CLI_PATH: '/definitely/missing/onchainos',
+  });
+
+  assert.equal(readiness.state, 'live_unconfigured');
+  assert.equal(readiness.ready, false);
+  assert.equal(readiness.config.cliConfigured, false);
 });
 
 test('isX402SupportedChain only accepts supported spend networks for this build', () => {
@@ -445,6 +495,378 @@ test('OwsCliPaymentAdapter surfaces provider HTTP errors from the Laso auth step
   assert.equal(result.status, 'failed');
   assert.equal(result.code, 'provider_http_402');
   assert.equal(result.httpStatus, 402);
+});
+
+test('OkxOnchainOsPaymentAdapter procures a Laso gift card fallback through x402 without touching the OWS CLI', async () => {
+  const requests = [];
+  let signedPayments = 0;
+  let currentAccountId = 'legacy-account-id';
+  const switchedAccounts = [];
+
+  const adapter = new OkxOnchainOsPaymentAdapter({
+    env: {
+      WORKER_SPEND_MODE: 'live_ready',
+      WORKER_SPEND_PROVIDER: 'okx',
+      OKX_API_KEY: 'okx-test-key',
+      OKX_SECRET_KEY: 'okx-test-secret',
+      OKX_PASSPHRASE: 'okx-test-passphrase',
+      WORKER_TREASURY_CHAIN_ID: 'eip155:196',
+      WORKER_TREASURY_ASSET: 'USDC',
+      LASO_BASE_URL: 'https://laso.example',
+      ONCHAINOS_CLI_PATH: process.execPath,
+    },
+    fetchImpl: async (url, options = {}) => {
+      const paymentHeader = options.headers?.['PAYMENT-SIGNATURE'] || options.headers?.['X-PAYMENT'] || null;
+      requests.push({ url, paymentHeader });
+
+      if (url.includes('/search-gift-cards')) {
+        return createResponse({
+          body: {
+            gift_cards: [
+              {
+                laso_server_id: 'nintendo-us',
+                name: 'Nintendo eShop US',
+                currency: 'USD',
+              },
+            ],
+          },
+        });
+      }
+
+      if (url.includes('/auth')) {
+        if (!paymentHeader) {
+          return createResponse({
+            status: 402,
+            body: '{}',
+            headers: {
+              'PAYMENT-REQUIRED': createX402Challenge(url),
+            },
+          });
+        }
+
+        return createResponse({
+          body: {
+            auth: { id_token: 'eyJ-okx-fallback-token' },
+            user_id: 'user-okx-lasotest',
+          },
+        });
+      }
+
+      if (url.includes('/order-gift-card')) {
+        if (!paymentHeader) {
+          return createResponse({
+            status: 402,
+            body: '{}',
+            headers: {
+              'PAYMENT-REQUIRED': createX402Challenge(url),
+            },
+          });
+        }
+
+        return createResponse({
+          body: {
+            gift_card: {
+              card_id: 'gc_okx_123',
+              laso_server_id: 'nintendo-us',
+              amount: 50,
+              currency: 'USD',
+              country: 'US',
+              status: 'completed',
+              redemption_code: 'OKX-1234',
+            },
+          },
+        });
+      }
+
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    },
+  });
+
+  adapter.executeCli = () => {
+    throw new Error('OWS CLI should not be used by the OKX fallback adapter');
+  };
+  adapter.executeOnchainOs = (args) => {
+    if (args[0] === 'wallet' && args[1] === 'status') {
+      return {
+        status: 0,
+        stdout: JSON.stringify({
+          data: {
+            loggedIn: true,
+            currentAccountId,
+          },
+        }),
+        stderr: '',
+      };
+    }
+
+    if (args[0] === 'wallet' && args[1] === 'switch') {
+      currentAccountId = args[4];
+      switchedAccounts.push(currentAccountId);
+      return {
+        status: 0,
+        stdout: '{"ok":true}',
+        stderr: '',
+      };
+    }
+
+    if (args[0] === 'wallet' && args[1] === 'addresses') {
+      return {
+        status: 0,
+        stdout: JSON.stringify({
+          ok: true,
+          data: {
+            accountId: currentAccountId,
+            accountName: 'Account 1',
+            xlayer: [
+              {
+                address: '0x1234567890abcdef1234567890abcdef12345678',
+                chainIndex: '196',
+                chainName: 'okb',
+              },
+            ],
+          },
+        }),
+        stderr: '',
+      };
+    }
+
+    if (args[0] === 'payment' && args[1] === 'x402-pay') {
+      signedPayments += 1;
+      return {
+        status: 0,
+        stdout: '{"signature":"0xsig","authorization":{"from":"0x1234567890abcdef1234567890abcdef12345678","to":"0x0000000000000000000000000000000000000001","value":"1000000"}}',
+        stderr: '',
+      };
+    }
+
+    throw new Error(`Unexpected OnchainOS command: ${args.join(' ')}`);
+  };
+
+  const result = await adapter.executePurchase({
+    purchaseAttemptId: 'attempt-okx-laso-gift',
+    walletScope: {
+      walletProvider: 'okx',
+      walletId: '3012afeb-395d-4f98-a9a5-b66b6a72c729',
+      apiCredentialId: 'okx-api-credential-123',
+      fundingAddress: '0x1234567890abcdef1234567890abcdef12345678',
+      chainId: 'eip155:196',
+      treasuryAsset: 'USDC',
+    },
+    item: {
+      normalizedTitle: 'Nintendo top-up',
+      currentPrice: 50,
+      executionMode: 'gift_card_fallback',
+      fallbackProvider: 'laso',
+      fallbackProductType: 'gift_card',
+      fallbackSearchQuery: 'nintendo',
+      fallbackCountry: 'US',
+      currency: 'USD',
+    },
+  });
+
+  assert.equal(result.status, 'gift_card_procured');
+  assert.equal(result.code, 'laso_gift_card_procured');
+  assert.equal(result.provider, 'laso');
+  assert.equal(result.artifact.cardId, 'gc_okx_123');
+  assert.equal(result.artifact.redemptionCodePreview, '***1234');
+  assert.equal(signedPayments, 2);
+  assert.deepEqual(switchedAccounts, ['3012afeb-395d-4f98-a9a5-b66b6a72c729']);
+  assert.equal(requests.some((entry) => entry.url.includes('/auth') && entry.paymentHeader), true);
+  assert.equal(requests.some((entry) => entry.url.includes('/order-gift-card') && entry.paymentHeader), true);
+});
+
+test('OwsCliPaymentAdapter completes browser checkout with a prepaid card instrument', async () => {
+  const requests = [];
+  const browserRuns = [];
+  const adapter = new OwsCliPaymentAdapter({
+    env: {
+      WORKER_SPEND_MODE: 'live_ready',
+      WORKER_SPEND_PROVIDER: 'ows',
+      OWS_WALLET_ID: 'ows-demo-wallet',
+      OWS_AGENT_API_KEY_ID: 'ows_key_demo_shopper',
+      OWS_CHAIN_ID: 'eip155:8453',
+      OWS_TREASURY_ASSET: 'USDC',
+      LASO_BASE_URL: 'https://laso.example',
+    },
+    browserCheckoutService: {
+      getReadiness() {
+        return {
+          enabled: true,
+          configured: true,
+        };
+      },
+      async runCheckout({ item, profile, paymentInstrument }) {
+        browserRuns.push({ item, profile, paymentInstrument });
+        return {
+          ok: true,
+          status: 'succeeded',
+          code: 'browser_checkout_succeeded',
+          message: 'Browser checkout completed.',
+          externalRef: 'ORDER-123',
+          merchant: item.merchant,
+          currentUrl: 'https://shop.example.com/thank-you',
+          orderId: 'ORDER-123',
+          submitted: true,
+          success: true,
+        };
+      },
+    },
+    runPayRequest: ({ url }) => {
+      requests.push(url);
+      if (url.includes('/get-card')) {
+        return {
+          status: 0,
+          stdout: '{"auth":{"id_token":"eyJ-prepaid-token"},"card":{"card_id":"card_123"}}',
+          stderr: '',
+        };
+      }
+
+      throw new Error(`Unexpected paid request URL: ${url}`);
+    },
+    fetchImpl: async (url) => ({
+      ok: true,
+      async text() {
+        assert.match(url, /\/get-card-data\?/);
+        return JSON.stringify({
+          status: 'ready',
+          card_id: 'card_123',
+          usd_amount: 88,
+          card_details: {
+            card_number: '4111111111111111',
+            exp_month: '12',
+            exp_year: '2030',
+            cvv: '123',
+            available_balance: 88,
+          },
+        });
+      },
+    }),
+  });
+
+  const result = await adapter.executePurchase({
+    purchaseAttemptId: 'attempt-browser-checkout',
+    profile: {
+      fullName: 'Demo User',
+      email: 'demo@example.com',
+      phoneNumber: '4155551234',
+      shippingAddress: '123 Market St, San Francisco, CA 94105',
+    },
+    walletScope: {
+      owsWalletId: 'ows-demo-wallet',
+      agentApiKeyId: 'ows_key_demo_shopper',
+      chainId: 'eip155:8453',
+      treasuryAsset: 'USDC',
+    },
+    item: {
+      normalizedTitle: 'Blue Jeans',
+      merchant: 'shop.example.com',
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+      currentPrice: 88,
+      executionMode: 'browser_checkout',
+      fallbackProvider: 'laso',
+      fallbackProductType: 'prepaid_card',
+      currency: 'USD',
+    },
+  });
+
+  assert.equal(result.status, 'succeeded');
+  assert.equal(result.provider, 'browser_checkout');
+  assert.equal(result.externalRef, 'ORDER-123');
+  assert.equal(browserRuns.length, 1);
+  assert.equal(browserRuns[0].paymentInstrument.cardNumber, '4111111111111111');
+  assert.equal(requests.length, 1);
+});
+
+test('OwsCliPaymentAdapter degrades to prepaid-card procurement when browser checkout fails', async () => {
+  const adapter = new OwsCliPaymentAdapter({
+    env: {
+      WORKER_SPEND_MODE: 'live_ready',
+      WORKER_SPEND_PROVIDER: 'ows',
+      OWS_WALLET_ID: 'ows-demo-wallet',
+      OWS_AGENT_API_KEY_ID: 'ows_key_demo_shopper',
+      OWS_CHAIN_ID: 'eip155:8453',
+      OWS_TREASURY_ASSET: 'USDC',
+      LASO_BASE_URL: 'https://laso.example',
+    },
+    browserCheckoutService: {
+      getReadiness() {
+        return {
+          enabled: true,
+          configured: true,
+        };
+      },
+      async runCheckout() {
+        return {
+          ok: false,
+          status: 'failed',
+          code: 'browser_checkout_failed',
+          message: 'Checkout button could not be found.',
+          currentUrl: 'https://shop.example.com/cart',
+          merchant: 'shop.example.com',
+          step: 'checkout',
+        };
+      },
+    },
+    runPayRequest: ({ url }) => {
+      if (url.includes('/get-card')) {
+        return {
+          status: 0,
+          stdout: '{"auth":{"id_token":"eyJ-prepaid-token"},"card":{"card_id":"card_123"}}',
+          stderr: '',
+        };
+      }
+
+      throw new Error(`Unexpected paid request URL: ${url}`);
+    },
+    fetchImpl: async () => ({
+      ok: true,
+      async text() {
+        return JSON.stringify({
+          status: 'ready',
+          card_id: 'card_123',
+          usd_amount: 88,
+          card_details: {
+            card_number: '4111111111111111',
+            exp_month: '12',
+            exp_year: '2030',
+            cvv: '123',
+            available_balance: 88,
+          },
+        });
+      },
+    }),
+  });
+
+  const result = await adapter.executePurchase({
+    purchaseAttemptId: 'attempt-browser-checkout-fallback',
+    profile: {
+      fullName: 'Demo User',
+      email: 'demo@example.com',
+      shippingAddress: '123 Market St, San Francisco, CA 94105',
+    },
+    walletScope: {
+      owsWalletId: 'ows-demo-wallet',
+      agentApiKeyId: 'ows_key_demo_shopper',
+      chainId: 'eip155:8453',
+      treasuryAsset: 'USDC',
+    },
+    item: {
+      normalizedTitle: 'Blue Jeans',
+      merchant: 'shop.example.com',
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+      currentPrice: 88,
+      executionMode: 'browser_checkout',
+      fallbackProvider: 'laso',
+      fallbackProductType: 'prepaid_card',
+      currency: 'USD',
+    },
+  });
+
+  assert.equal(result.status, 'prepaid_card_procured');
+  assert.equal(result.code, 'browser_checkout_failed');
+  assert.equal(result.provider, 'browser_checkout');
+  assert.equal(result.artifact.cardId, 'card_123');
+  assert.equal(result.browserCheckout.step, 'checkout');
 });
 
 test('OwsCliPaymentAdapter refuses live execution when the item has no x402 target url', async () => {

@@ -32,6 +32,9 @@ create unique index if not exists profiles_auth_wallet_address_idx
 
 create table if not exists wallet_contexts (
   user_id text primary key references users(id) on delete cascade,
+  wallet_provider text,
+  wallet_id text,
+  api_credential_id text,
   ows_wallet_id text not null,
   ows_policy_id text not null,
   agent_api_key_id text not null,
@@ -83,6 +86,9 @@ create table if not exists wishlist_items (
   fallback_country text,
   x402_required boolean not null default true,
   mpp_required boolean not null default false,
+  wallet_provider text,
+  wallet_id text,
+  api_credential_id text,
   ows_wallet_id text not null,
   treasury_asset text not null,
   monitoring_enabled boolean not null default true,
@@ -201,3 +207,6 @@ create index if not exists agent_jobs_user_state_run_idx
 alter table wishlist_items add column if not exists fallback_product_id text;
 alter table wishlist_items add column if not exists fallback_search_query text;
 alter table wishlist_items add column if not exists fallback_country text;
+alter table wishlist_items add column if not exists wallet_provider text;
+alter table wishlist_items add column if not exists wallet_id text;
+alter table wishlist_items add column if not exists api_credential_id text;

@@ -1,4 +1,5 @@
 import { PURCHASE_MODES } from '../wishlist.js';
+import { deriveWalletChainId, normalizeWalletMode, shouldUseOkxManagedTreasuries } from '../wallet-provider.js';
 
 export const DEMO_USER_ID = process.env.DEMO_USER_ID || 'demo-user';
 export const DEFAULT_STORAGE_PATH = new URL('../../../.data/wishlist-agent.json', import.meta.url);
@@ -27,6 +28,15 @@ function placeholderPrefix(userId) {
 
 function defaultWalletName(userId) {
   return `${sanitizeIdSegment(userId)}-treasury`;
+}
+
+function defaultWalletMode() {
+  return normalizeWalletMode(
+    process.env.WALLET_PROVIDER
+    || process.env.TREASURY_PROVIDER
+    || process.env.WORKER_SPEND_PROVIDER
+    || null,
+  );
 }
 
 function defaultPolicyId(userId) {
@@ -78,7 +88,7 @@ export function createDefaultProfile(userId = DEMO_USER_ID) {
     jeansSize: '34',
     shirtSize: 'L',
     shoeSize: '11',
-    walletMode: 'OWS',
+    walletMode: defaultWalletMode(),
     treasuryAsset: 'USDC',
     purchaseMode: PURCHASE_MODES.PRIORITY_QUEUE,
     focusItemId: null,
@@ -113,18 +123,40 @@ export function createDefaultProfile(userId = DEMO_USER_ID) {
 }
 
 export function createDefaultWalletContext(userId = DEMO_USER_ID, treasuryAsset = 'USDC') {
+  const walletMode = defaultWalletMode();
+  const providerIsOkx = walletMode === 'OKX';
+  const usePerUserManagedTreasuries = providerIsOkx && shouldUseOkxManagedTreasuries(process.env) && userId !== DEMO_USER_ID;
+  const walletProvider = providerIsOkx ? 'okx' : 'ows';
+  const walletId = providerIsOkx
+    ? (userId === DEMO_USER_ID ? 'okx-demo-wallet' : `okx:${sanitizeIdSegment(userId)}`)
+    : defaultWalletId(userId);
+  const apiCredentialId = providerIsOkx
+    ? (process.env.OKX_API_KEY ? 'okx-api-key' : process.env.ONCHAINOS_API_KEY ? 'onchainos-api-key' : userId === DEMO_USER_ID ? 'okx_key_demo_shopper' : `${placeholderPrefix(userId)}-agent-key`)
+    : defaultAgentKeyId(userId);
   return {
     userId,
-    owsWalletId: defaultWalletId(userId),
+    walletProvider,
+    walletId,
+    apiCredentialId,
+    owsWalletId: walletId,
     owsPolicyId: defaultPolicyId(userId),
-    agentApiKeyId: defaultAgentKeyId(userId),
+    agentApiKeyId: apiCredentialId,
     walletName: defaultWalletName(userId),
     agentKeyName: `${sanitizeIdSegment(userId)}-shopper-agent`,
     agentTokenPath: null,
     walletSecret: null,
     walletSecretKind: null,
-    fundingAddress: defaultFundingAddress(userId),
-    chainId: treasuryAsset === 'USDC' ? 'eip155:8453' : 'xrpl:mainnet',
+    fundingAddress: usePerUserManagedTreasuries
+      ? null
+      : process.env.OKX_FUNDING_ADDRESS
+        || process.env.ONCHAINOS_FUNDING_ADDRESS
+        || process.env.ONCHAINOS_EVM_ADDRESS
+        || defaultFundingAddress(userId),
+    chainId: deriveWalletChainId({
+      treasuryAsset,
+      env: process.env,
+      profile: { walletMode },
+    }),
     treasuryAsset,
     lastKnownBalance: 0,
     availableBalance: 0,

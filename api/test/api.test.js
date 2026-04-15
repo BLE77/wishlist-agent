@@ -343,10 +343,13 @@ test('saved items derive execution mode and require final approval by default', 
 test('saved items expose fallback execution readiness metadata', async () => {
   const { app, storage } = await createTestContext();
   await storage.upsertWalletContext('demo-user', {
-    fundingAddress: 'rReadyWallet123',
-    owsWalletId: 'wallet-ready',
-    agentApiKeyId: 'key-ready',
-    chainId: 'base:mainnet',
+    walletProvider: 'okx',
+    fundingAddress: '0x1234567890abcdef1234567890abcdef12345678',
+    walletId: 'okx-wallet-ready',
+    apiCredentialId: 'okx-key-ready',
+    owsWalletId: 'okx-wallet-ready',
+    agentApiKeyId: 'okx-key-ready',
+    chainId: 'eip155:196',
     treasuryAsset: 'USDC',
   });
 
@@ -373,6 +376,46 @@ test('saved items expose fallback execution readiness metadata', async () => {
   assert.equal(saved.body.execution.fallback.provider, 'laso');
   assert.equal(saved.body.execution.fallback.productType, 'gift_card');
   assert.equal(saved.body.execution.fallback.ready, true);
+  assert.equal(saved.body.execution.readiness.state, 'ready');
+  assert.equal(saved.body.execution.readiness.canQueueExecution, true);
+});
+
+test('saved physical items default to browser checkout with prepaid fallback metadata', async () => {
+  const { app, storage } = await createTestContext();
+  await storage.upsertWalletContext('demo-user', {
+    fundingAddress: '0x1234567890abcdef1234567890abcdef12345678',
+    walletProvider: 'okx',
+    walletId: 'wallet-ready',
+    apiCredentialId: 'key-ready',
+    owsWalletId: 'wallet-ready',
+    agentApiKeyId: 'key-ready',
+    chainId: 'eip155:196',
+    treasuryAsset: 'USDC',
+  });
+
+  const saved = await json(app, '/api/wishlist/items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceType: SOURCE_TYPES.LINK,
+      sourceUrl: 'https://shop.example.com/products/blue-jeans',
+      size: '34',
+      color: 'Blue',
+      confirmAnswers: true,
+      maxPrice: 90,
+      fundingGoal: 88,
+      fundedAmount: 88,
+      finalApprovalRequired: false,
+    }),
+  });
+
+  assert.equal(saved.status, 201);
+  assert.equal(saved.body.executionMode, 'browser_checkout');
+  assert.equal(saved.body.paymentRail, 'mpp');
+  assert.equal(saved.body.execution.mode, 'browser_checkout');
+  assert.equal(saved.body.execution.provider, 'browser_checkout');
+  assert.equal(saved.body.execution.fallback.provider, 'laso');
+  assert.equal(saved.body.execution.fallback.productType, 'prepaid_card');
   assert.equal(saved.body.execution.readiness.state, 'ready');
   assert.equal(saved.body.execution.readiness.canQueueExecution, true);
 });
@@ -540,11 +583,11 @@ test('profile update re-provisions the wallet context when the treasury asset ch
   });
 
   assert.equal(response.status, 200);
-  assert.equal(provisionCalls, 1);
+  assert.equal(provisionCalls, 0);
   assert.equal(response.body.walletContext.treasuryAsset, 'USDC');
-  assert.equal(response.body.walletContext.chainId, 'eip155:8453');
-  assert.equal(response.body.walletContext.fundingAddress, '0xbasefundingready');
-  assert.equal(response.body.walletProvisioned, true);
+  assert.equal(response.body.walletContext.chainId, 'eip155:196');
+  assert.equal(response.body.walletContext.fundingAddress, 'rExistingFundingAddress');
+  assert.equal(response.body.walletProvisioned, false);
 });
 
 test('profile update maps legacy notification fields into structured notification preferences', async () => {
@@ -619,25 +662,24 @@ test('health and setup endpoints expose the OWS treasury-wallet-policy-agent mod
 
   const health = await json(app, '/health', { method: 'GET' });
   assert.equal(health.status, 200);
-  assert.equal(health.body.integrations.treasury.rail, 'USDC_BASE');
+  assert.equal(health.body.integrations.treasury.rail, 'USDC_XLAYER');
   assert.equal(health.body.integrations.treasury.x402Compatible, true);
-  assert.equal(health.body.integrations.treasury.executionState, 'compatible_requires_item_target');
+  assert.equal(health.body.integrations.treasury.executionState, 'provisioning_pending');
   assert.equal(health.body.integrations.notifications.channels.inApp.live, true);
   assert.equal(health.body.integrations.notifications.channels.xmtp.live, true);
   assert.equal(health.body.notifications.channels.xmtp.ready, true);
-  assert.equal(health.body.ows.mode, 'mock');
-  assert.equal(health.body.ows.wallet.walletId, 'ows-demo-wallet');
-  assert.equal(health.body.ows.policy.policyDocument.rules[0].type, 'allowed_chains');
-  assert.equal(health.body.ows.runtime.readyForWorker, false);
+  assert.equal(health.body.setup.provider, 'okx');
+  assert.equal(health.body.setup.wallet.chainId, 'eip155:196');
   assert.equal(health.body.walletContext.owsWalletId, undefined);
   assert.equal(health.body.walletContext.walletSecret, undefined);
-  assert.equal(health.body.ows.agentKey.tokenPath, null);
+  assert.equal(health.body.setup.agentKey.tokenPath, null);
 
   const setup = await json(app, '/api/ows/setup', { method: 'GET' });
   assert.equal(setup.status, 200);
-  assert.equal(setup.body.agentKey.tokenPrefix, 'ows_key_');
-  assert.equal(setup.body.policy.attachesToWalletId, 'ows-demo-wallet');
-  assert.equal(setup.body.agentKey.attachesToPolicyId, 'demo-user-treasury-policy');
+  assert.equal(setup.body.provider, 'okx');
+  assert.equal(setup.body.wallet.walletId, 'okx:demo-user');
+  assert.equal(setup.body.policy.attachesToWalletId, 'okx:demo-user');
+  assert.equal(setup.body.agentKey.attachesToPolicyId, 'okx-managed-policy');
   assert.equal(typeof setup.body.runtime.cliInstalled, 'boolean');
   assert.equal(setup.body.notifications.channels.xmtp.live, true);
 
@@ -659,9 +701,103 @@ test('health exposes x402-compatible treasury execution when the user treasury a
   const health = await json(app, '/health', { method: 'GET' });
 
   assert.equal(health.status, 200);
-  assert.equal(health.body.integrations.treasury.rail, 'USDC_BASE');
+  assert.equal(health.body.integrations.treasury.rail, 'USDC_XLAYER');
   assert.equal(health.body.integrations.treasury.x402Compatible, true);
-  assert.equal(health.body.integrations.treasury.executionState, 'compatible_requires_item_target');
+  assert.equal(health.body.integrations.treasury.executionState, 'provisioning_pending');
+});
+
+test('health marks a legacy Base wallet context as migration-only even when OKX env is present', async () => {
+  const storage = new MemoryStorage();
+  await storage.upsertWalletContext('demo-user', {
+    walletProvider: 'ows',
+    fundingAddress: '0x1234567890abcdef1234567890abcdef12345678',
+    chainId: 'eip155:8453',
+    treasuryAsset: 'USDC',
+    owsWalletId: 'ows-demo-wallet',
+    owsPolicyId: 'ows_policy_demo_treasury',
+    agentApiKeyId: 'ows_key_demo_shopper',
+  });
+
+  const app = await createTestApp({
+    storage,
+    env: {
+      OKX_API_KEY: 'okx-demo-key',
+      OKX_SECRET_KEY: 'okx-demo-secret',
+      OKX_PASSPHRASE: 'okx-demo-passphrase',
+      OKX_FUNDING_ADDRESS: '0x1111111111111111111111111111111111111111',
+    },
+  });
+
+  const health = await json(app, '/health', { method: 'GET' });
+
+  assert.equal(health.status, 200);
+  assert.equal(health.body.walletContext.walletProvider, 'ows');
+  assert.equal(health.body.integrations.treasury.provider, 'ows');
+  assert.equal(health.body.integrations.treasury.rail, 'LEGACY_MIGRATION_ONLY');
+  assert.equal(health.body.integrations.treasury.x402Compatible, false);
+});
+
+test('health reports worker_session_pending when the OKX treasury context exists but the runtime is not ready', async () => {
+  const storage = new MemoryStorage();
+  await storage.upsertWalletContext('demo-user', {
+    walletProvider: 'okx',
+    fundingAddress: '0x1234567890abcdef1234567890abcdef12345678',
+    chainId: 'eip155:196',
+    treasuryAsset: 'USDC',
+    owsWalletId: 'okx-demo-wallet',
+    owsPolicyId: 'okx-managed-policy',
+    agentApiKeyId: 'okx-api-key',
+    provisionedAt: '2026-04-13T00:00:00.000Z',
+  });
+
+  const app = await createTestApp({
+    storage,
+    env: {
+      OKX_API_KEY: 'okx-demo-key',
+      OKX_SECRET_KEY: 'okx-demo-secret',
+      OKX_PASSPHRASE: 'okx-demo-passphrase',
+      OKX_FUNDING_ADDRESS: '0x1234567890abcdef1234567890abcdef12345678',
+      ONCHAINOS_CLI_PATH: '/definitely/missing/onchainos',
+    },
+  });
+
+  const health = await json(app, '/health', { method: 'GET' });
+
+  assert.equal(health.status, 200);
+  assert.equal(health.body.integrations.treasury.provider, 'okx');
+  assert.equal(health.body.integrations.treasury.workerReady, false);
+  assert.equal(health.body.integrations.treasury.executionState, 'worker_session_pending');
+});
+
+test('session keeps walletProvisioned false until the OKX worker runtime is actually ready', async () => {
+  const storage = new MemoryStorage();
+  await storage.upsertWalletContext('demo-user', {
+    walletProvider: 'okx',
+    fundingAddress: '0x1234567890abcdef1234567890abcdef12345678',
+    chainId: 'eip155:196',
+    treasuryAsset: 'USDC',
+    owsWalletId: 'okx-demo-wallet',
+    owsPolicyId: 'okx-managed-policy',
+    agentApiKeyId: 'okx-api-key',
+    provisionedAt: '2026-04-13T00:00:00.000Z',
+  });
+
+  const app = await createTestApp({
+    storage,
+    env: {
+      OKX_API_KEY: 'okx-demo-key',
+      OKX_SECRET_KEY: 'okx-demo-secret',
+      OKX_PASSPHRASE: 'okx-demo-passphrase',
+      OKX_FUNDING_ADDRESS: '0x1234567890abcdef1234567890abcdef12345678',
+      ONCHAINOS_CLI_PATH: '/definitely/missing/onchainos',
+    },
+  });
+
+  const session = await json(app, '/api/session', { method: 'GET' });
+
+  assert.equal(session.status, 200);
+  assert.equal(session.body.walletProvisioned, false);
+  assert.equal(session.body.integrations.treasury.executionState, 'worker_session_pending');
 });
 
 test('integrations status exposes modeled vs configured notification channels', async () => {
@@ -675,8 +811,9 @@ test('integrations status exposes modeled vs configured notification channels', 
   assert.equal(response.body.notifications.channels.xmtp.ready, false);
 });
 
-test('ows provisioning creates a per-user treasury wallet context when live provisioning is available', async () => {
+test('legacy ows provision route aliases to the selected provider behavior', async () => {
   const tokenDir = await mkdtemp(join(tmpdir(), 'wishlist-agent-ows-test-'));
+  const storage = new MemoryStorage();
   const outputs = new Map([
     ['--help', { status: 0, stdout: 'ows help', stderr: '' }],
     ['wallet list', { status: 0, stdout: '', stderr: '' }],
@@ -735,7 +872,27 @@ test('ows provisioning creates a per-user treasury wallet context when live prov
     },
   });
 
-  const { app } = await createTestContext({ owsService });
+  await storage.upsertProfile('demo-user', {
+    walletMode: 'OWS',
+    treasuryAsset: 'USDC',
+  });
+  await storage.upsertWalletContext('demo-user', {
+    walletProvider: 'ows',
+    walletId: null,
+    apiCredentialId: null,
+    owsWalletId: null,
+    agentApiKeyId: null,
+    chainId: 'eip155:8453',
+    treasuryAsset: 'USDC',
+  });
+
+  const { app } = await createTestContext({
+    storage,
+    owsService,
+    env: {
+      WALLET_PROVIDER: 'ows',
+    },
+  });
   const response = await json(app, '/api/ows/provision', {
     method: 'POST',
   });
@@ -814,14 +971,14 @@ test('public wishlist endpoint exposes a safe ordered view only for confirmed it
   assert.equal(publicResponse.body.profile.notificationsEnabled, true);
   assert.equal(publicResponse.body.profile.surpriseModeEnabled, true);
   assert.equal(publicResponse.body.profile.walletContext.fundingAddress, 'treasury-demo-address');
-  assert.equal(publicResponse.body.profile.walletContext.chainId, 'eip155:8453');
+  assert.equal(publicResponse.body.profile.walletContext.chainId, 'eip155:196');
   assert.equal(publicResponse.body.profile.walletContext.lastKnownBalance, undefined);
-  assert.equal(publicResponse.body.treasuryIntegration.executionState, 'compatible_requires_item_target');
+  assert.equal(publicResponse.body.treasuryIntegration.executionState, 'provisioning_pending');
   assert.equal(publicResponse.body.profile.shippingAddress, undefined);
   assert.equal(publicResponse.body.items.length, 1);
   assert.equal(publicResponse.body.items[0].amountRemaining, 68);
   assert.equal(publicResponse.body.items[0].queueRank, 1);
-  assert.equal(publicResponse.body.items[0].execution.mode, 'manual_checkout_required');
+  assert.equal(publicResponse.body.items[0].execution.mode, 'browser_checkout');
   assert.equal(publicResponse.body.items[0].execution.readiness.state, 'wallet_not_ready');
   assert.equal(publicResponse.body.items[0].execution.readiness.blockingReasons.includes('wallet_provisioning_required'), true);
 });
@@ -1013,7 +1170,7 @@ test('wallet auth challenge and verify issues a reusable owner session', async (
   assert.equal(challenge.status, 201);
   assert.equal(challenge.body.walletAddress, account.address);
   assert.ok(challenge.body.challengeToken);
-  assert.match(challenge.body.message, /Sign in to Wishlist Agent with your Base wallet/);
+  assert.match(challenge.body.message, /Sign in to WANT! with your wallet/);
 
   const signature = await account.signMessage({ message: challenge.body.message });
 
@@ -1518,6 +1675,7 @@ test('item execution endpoint includes the latest purchase attempt summary', asy
 test('item execution endpoint blocks unsupported XRPL spend paths even when the item is otherwise ready', async () => {
   const { app, storage } = await createTestContext();
   await storage.upsertWalletContext('demo-user', {
+    walletProvider: 'ows',
     owsWalletId: 'wallet-xrpl-live',
     agentApiKeyId: 'ows_key_xrpl_live',
     fundingAddress: 'rXrplReadyFundingAddress',
@@ -1605,10 +1763,13 @@ test('wishlist items list includes the latest purchase attempt summary for each 
 test('execute endpoint queues an attempt_purchase job when the item is ready', async () => {
   const { app, storage } = await createTestContext();
   await storage.upsertWalletContext('demo-user', {
-    fundingAddress: 'rReadyWallet456',
-    owsWalletId: 'wallet-ready-456',
-    agentApiKeyId: 'key-ready-456',
-    chainId: 'base:mainnet',
+    walletProvider: 'okx',
+    fundingAddress: '0x4567890abcdef1234567890abcdef1234567890a',
+    walletId: 'okx-wallet-ready-456',
+    apiCredentialId: 'okx-key-ready-456',
+    owsWalletId: 'okx-wallet-ready-456',
+    agentApiKeyId: 'okx-key-ready-456',
+    chainId: 'eip155:196',
     treasuryAsset: 'USDC',
   });
 
@@ -1662,10 +1823,13 @@ test('execute endpoint queues an attempt_purchase job when the item is ready', a
 test('execute endpoint reuses an existing in-flight attempt_purchase job for the item', async () => {
   const { app, storage } = await createTestContext();
   await storage.upsertWalletContext('demo-user', {
-    fundingAddress: 'rReadyWallet789',
-    owsWalletId: 'wallet-ready-789',
-    agentApiKeyId: 'key-ready-789',
-    chainId: 'base:mainnet',
+    walletProvider: 'okx',
+    fundingAddress: '0x7890abcdef1234567890abcdef1234567890abcd',
+    walletId: 'okx-wallet-ready-789',
+    apiCredentialId: 'okx-key-ready-789',
+    owsWalletId: 'okx-wallet-ready-789',
+    agentApiKeyId: 'okx-key-ready-789',
+    chainId: 'eip155:196',
     treasuryAsset: 'USDC',
   });
 

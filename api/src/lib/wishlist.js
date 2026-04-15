@@ -34,6 +34,7 @@ export const AVAILABILITY_STATUS = {
 
 export const EXECUTION_MODES = {
   X402_DIRECT: 'x402_direct',
+  BROWSER_CHECKOUT: 'browser_checkout',
   GIFT_CARD_FALLBACK: 'gift_card_fallback',
   PREPAID_CARD_FALLBACK: 'prepaid_card_fallback',
   VENMO_PAYOUT_FALLBACK: 'venmo_payout_fallback',
@@ -147,6 +148,10 @@ function resolveExecutionMode({ normalized, input = {} }) {
 
   if (fallbackProvider === 'laso' && fallbackProductType === 'paypal') {
     return EXECUTION_MODES.PAYPAL_PAYOUT_FALLBACK;
+  }
+
+  if (normalized.productType !== 'digital' && (normalized.sourceUrl || input.sourceUrl)) {
+    return EXECUTION_MODES.BROWSER_CHECKOUT;
   }
 
   return EXECUTION_MODES.MANUAL_CHECKOUT_REQUIRED;
@@ -321,15 +326,34 @@ export function buildWishlistItem({
       : ITEM_STATUSES.CONFIRMED;
   const executionMode = resolveExecutionMode({ normalized, input });
   const approvalState = resolveFinalApprovalState(input);
+  const sourceType = input.sourceType || SOURCE_TYPES.LINK;
+  const sourceUrl = input.sourceUrl || normalized.sourceUrl || null;
+  const browserCheckoutMode = executionMode === EXECUTION_MODES.BROWSER_CHECKOUT;
   const fallbackProvider = normalizeFallbackProvider(input.fallbackProvider);
   const fallbackProductType = normalizeFallbackProductType(input.fallbackProductType);
+  const resolvedFallbackProvider = browserCheckoutMode
+    ? (fallbackProvider || 'laso')
+    : fallbackProvider;
+  const resolvedFallbackProductType = browserCheckoutMode
+    ? (fallbackProductType || 'prepaid_card')
+    : fallbackProductType;
   const fallbackCountry = normalizeFallbackCountry(input.fallbackCountry)
-    || (fallbackProvider === 'laso' ? 'US' : null);
+    || (resolvedFallbackProvider === 'laso' ? 'US' : null);
+  const walletProvider = walletContext?.walletProvider || null;
+  const walletId = walletContext?.walletId || walletContext?.owsWalletId || null;
+  const apiCredentialId = walletContext?.apiCredentialId || walletContext?.agentApiKeyId || null;
+  const paymentRail = input.paymentRail
+    || (executionMode === EXECUTION_MODES.X402_DIRECT
+      ? 'x402'
+      : executionMode === EXECUTION_MODES.MANUAL_CHECKOUT_REQUIRED
+        ? 'manual'
+        : 'mpp');
 
   return {
     id,
     ...normalized,
-    sourceType: input.sourceType || SOURCE_TYPES.LINK,
+    sourceType,
+    sourceUrl,
     sourceAssetUrl: input.sourceAssetUrl || null,
     desiredVariant: {
       size,
@@ -345,17 +369,21 @@ export function buildWishlistItem({
     maxPrice: parsePrice(input.maxPrice) ?? normalized.currentPrice ?? 0,
     priority: Number(input.priority || 1),
     autoBuyEnabled: input.autoBuyEnabled ?? true,
-    paymentRail: input.paymentRail || 'x402',
+    paymentRail,
     paymentTargetUrl: input.paymentTargetUrl || normalized.paymentTargetUrl || null,
     executionMode,
-    fallbackProvider,
-    fallbackProductType,
+    fallbackProvider: resolvedFallbackProvider,
+    fallbackProductType: resolvedFallbackProductType,
     fallbackProductId: input.fallbackProductId || input.fallbackProductCode || null,
     fallbackSearchQuery: String(input.fallbackSearchQuery ?? '').trim() || null,
     fallbackCountry,
     x402Required: true,
-    mppRequired: input.paymentRail === 'mpp',
-    owsWalletId: walletContext.owsWalletId,
+    mppRequired: paymentRail === 'mpp',
+    walletProvider,
+    walletId,
+    apiCredentialId,
+    owsWalletId: walletId,
+    agentApiKeyId: apiCredentialId,
     treasuryAsset: profile.treasuryAsset,
     monitoringEnabled: input.monitoringEnabled ?? Boolean((input.sourceType || SOURCE_TYPES.LINK) === SOURCE_TYPES.LINK && normalized.sourceUrl),
     availabilityStatus: input.availabilityStatus || AVAILABILITY_STATUS.UNKNOWN,

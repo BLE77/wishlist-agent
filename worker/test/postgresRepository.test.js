@@ -152,6 +152,9 @@ test('loadUserRuntime maps postgres rows into worker runtime objects', async () 
             payment_rail: 'x402',
             x402_required: true,
             mpp_required: false,
+            wallet_provider: 'ows',
+            wallet_id: 'wallet-legacy',
+            api_credential_id: 'cred-legacy',
             ows_wallet_id: 'ows-demo-wallet',
             treasury_asset: 'RLUSD',
             monitoring_enabled: true,
@@ -179,6 +182,10 @@ test('loadUserRuntime maps postgres rows into worker runtime objects', async () 
   assert.equal(runtime.profile.fullName, 'Demo User');
   assert.equal(runtime.walletContext.availableBalance, 120);
   assert.equal(runtime.items[0].normalizedTitle, 'Blue Jeans');
+  assert.equal(runtime.items[0].walletProvider, 'ows');
+  assert.equal(runtime.items[0].walletId, 'wallet-legacy');
+  assert.equal(runtime.items[0].apiCredentialId, 'cred-legacy');
+  assert.equal(runtime.items[0].owsWalletId, 'ows-demo-wallet');
   assert.deepEqual(runtime.profile.notificationPreferences, { surpriseMode: true });
 });
 
@@ -382,6 +389,257 @@ test('write methods persist the expected postgres tables and return mapped rows'
   assert.ok(client.queries.some((entry) => entry.text.startsWith('insert into funding_events')));
   assert.ok(client.queries.some((entry) => entry.text.startsWith('insert into audit_logs')));
   assert.ok(client.queries.some((entry) => entry.text.startsWith('insert into agent_jobs')));
+});
+
+test('updateWalletContext persists provider-neutral wallet fields when canonical columns exist', async () => {
+  const client = createPatternClient([
+    {
+      match: (sql) => sql.includes('from wallet_contexts where user_id = $1 limit 1'),
+      response: {
+        rows: [
+          {
+            user_id: 'demo-user',
+            wallet_provider: 'ows',
+            wallet_id: 'wallet-legacy',
+            api_credential_id: 'cred-legacy',
+            ows_wallet_id: 'wallet-legacy',
+            agent_api_key_id: 'cred-legacy',
+            wallet_name: 'demo-user-treasury',
+            wallet_secret: null,
+            wallet_secret_kind: null,
+            funding_address: '0x1234567890abcdef1234567890abcdef12345678',
+            chain_id: 'eip155:8453',
+            treasury_asset: 'USDC',
+            last_known_balance: '10',
+            available_balance: '8',
+            last_synced_at: null,
+            created_at: '2026-04-03T21:00:00.000Z',
+            updated_at: '2026-04-03T21:00:00.000Z',
+          },
+        ],
+      },
+    },
+    {
+      match: (sql) => sql.includes('from information_schema.columns') && sql.includes("table_name = 'wallet_contexts'"),
+      response: {
+        rows: [
+          { column_name: 'wallet_provider' },
+          { column_name: 'wallet_id' },
+          { column_name: 'api_credential_id' },
+        ],
+      },
+    },
+    {
+      match: (sql) => sql.startsWith('update wallet_contexts set'),
+      response: ({ normalized, params }) => {
+        assert.ok(normalized.includes('wallet_provider = $2'));
+        assert.ok(normalized.includes('wallet_id = $3'));
+        assert.ok(normalized.includes('api_credential_id = $4'));
+        assert.equal(params[1], 'okx');
+        assert.equal(params[2], 'wallet-okx');
+        assert.equal(params[3], 'cred-okx');
+
+        return {
+          rows: [
+            {
+              user_id: 'demo-user',
+              wallet_provider: 'okx',
+              wallet_id: 'wallet-okx',
+              api_credential_id: 'cred-okx',
+              ows_wallet_id: 'wallet-okx',
+              agent_api_key_id: 'cred-okx',
+              wallet_name: 'demo-user-treasury',
+              wallet_secret: null,
+              wallet_secret_kind: null,
+              funding_address: '0x1234567890abcdef1234567890abcdef12345678',
+              chain_id: 'eip155:196',
+              treasury_asset: 'USDC',
+              last_known_balance: '25',
+              available_balance: '20',
+              last_synced_at: '2026-04-03T22:00:00.000Z',
+              created_at: '2026-04-03T21:00:00.000Z',
+              updated_at: '2026-04-03T22:00:00.000Z',
+            },
+          ],
+        };
+      },
+    },
+  ]);
+
+  const repository = new PostgresWorkerRepository({ client });
+  const walletContext = await repository.updateWalletContext('demo-user', {
+    walletProvider: 'okx',
+    walletId: 'wallet-okx',
+    apiCredentialId: 'cred-okx',
+    chainId: 'eip155:196',
+    treasuryAsset: 'USDC',
+    lastKnownBalance: 25,
+    availableBalance: 20,
+    lastSyncedAt: '2026-04-03T22:00:00.000Z',
+  });
+
+  assert.equal(walletContext.walletProvider, 'okx');
+  assert.equal(walletContext.walletId, 'wallet-okx');
+  assert.equal(walletContext.apiCredentialId, 'cred-okx');
+  assert.equal(walletContext.owsWalletId, 'wallet-okx');
+  assert.equal(walletContext.agentApiKeyId, 'cred-okx');
+});
+
+test('updateWishlistItem persists provider-neutral wallet fields when canonical columns exist', async () => {
+  const client = createPatternClient([
+    {
+      match: (sql) => sql.includes('from wishlist_items where user_id = $1 and id = $2 limit 1'),
+      response: {
+        rows: [
+          {
+            id: 'item-1',
+            user_id: 'demo-user',
+            source_type: 'link',
+            source_url: 'https://merchant.example/item',
+            source_asset_url: null,
+            merchant: 'merchant.example',
+            normalized_title: 'Demo Item',
+            current_price: '88',
+            target_price: '90',
+            image_url: null,
+            currency: 'USD',
+            product_type: 'physical',
+            confidence_score: '0.9',
+            desired_variant_json: { size: '34' },
+            selected_variant_json: { size: '34' },
+            funded_amount: '0',
+            reserved_amount: '90',
+            funding_goal: '90',
+            max_price: '90',
+            priority: 1,
+            auto_buy_enabled: true,
+            payment_rail: 'x402',
+            payment_target_url: null,
+            execution_mode: 'x402_direct',
+            fallback_provider: null,
+            fallback_product_type: null,
+            fallback_product_id: null,
+            fallback_search_query: null,
+            fallback_country: null,
+            x402_required: true,
+            mpp_required: false,
+            wallet_provider: 'ows',
+            wallet_id: 'wallet-legacy',
+            api_credential_id: 'cred-legacy',
+            ows_wallet_id: 'wallet-legacy',
+            treasury_asset: 'RLUSD',
+            monitoring_enabled: true,
+            availability_status: 'available',
+            last_checked_price: '88',
+            last_checked_at: '2026-04-03T21:00:00.000Z',
+            last_checked_availability: 'available',
+            status: 'confirmed',
+            final_approval_required: false,
+            final_approval_status: 'approved',
+            clarification_status: 'ready',
+            missing_fields_json: [],
+            created_at: '2026-04-03T21:00:00.000Z',
+            updated_at: '2026-04-03T21:00:00.000Z',
+          },
+        ],
+      },
+    },
+    {
+      match: (sql) => sql.includes('from information_schema.columns') && sql.includes("table_name = 'wishlist_items'"),
+      response: {
+        rows: [
+          { column_name: 'wallet_provider' },
+          { column_name: 'wallet_id' },
+          { column_name: 'api_credential_id' },
+        ],
+      },
+    },
+    {
+      match: (sql) => sql.startsWith('update wishlist_items set'),
+      response: ({ normalized, params }) => {
+        assert.ok(normalized.includes('wallet_provider = $32'));
+        assert.ok(normalized.includes('wallet_id = $33'));
+        assert.ok(normalized.includes('api_credential_id = $34'));
+        assert.ok(!normalized.includes('agent_api_key_id'));
+        assert.ok(params.includes('okx'));
+        assert.ok(params.includes('wallet-okx'));
+        assert.ok(params.includes('cred-okx'));
+
+        return {
+          rows: [
+            {
+              id: 'item-1',
+              user_id: 'demo-user',
+              source_type: 'link',
+              source_url: 'https://merchant.example/item',
+              source_asset_url: null,
+              merchant: 'merchant.example',
+              normalized_title: 'Demo Item',
+              current_price: '88',
+              target_price: '90',
+              image_url: null,
+              currency: 'USD',
+              product_type: 'physical',
+              confidence_score: '0.9',
+              desired_variant_json: { size: '34' },
+              selected_variant_json: { size: '34' },
+              funded_amount: '0',
+              reserved_amount: '90',
+              funding_goal: '90',
+              max_price: '90',
+              priority: 1,
+              auto_buy_enabled: true,
+              payment_rail: 'x402',
+              payment_target_url: null,
+              execution_mode: 'x402_direct',
+              fallback_provider: null,
+              fallback_product_type: null,
+              fallback_product_id: null,
+              fallback_search_query: null,
+              fallback_country: null,
+              x402_required: true,
+              mpp_required: false,
+              wallet_provider: 'okx',
+              wallet_id: 'wallet-okx',
+              api_credential_id: 'cred-okx',
+              ows_wallet_id: 'wallet-okx',
+              treasury_asset: 'USDC',
+              monitoring_enabled: true,
+              availability_status: 'available',
+              last_checked_price: '88',
+              last_checked_at: '2026-04-03T22:00:00.000Z',
+              last_checked_availability: 'available',
+              status: 'confirmed',
+              final_approval_required: false,
+              final_approval_status: 'approved',
+              clarification_status: 'ready',
+              missing_fields_json: [],
+              created_at: '2026-04-03T21:00:00.000Z',
+              updated_at: '2026-04-03T22:00:00.000Z',
+            },
+          ],
+        };
+      },
+    },
+  ]);
+
+  const repository = new PostgresWorkerRepository({ client });
+  const updatedItem = await repository.updateWishlistItem({
+    userId: 'demo-user',
+    itemId: 'item-1',
+    patch: {
+      walletProvider: 'okx',
+      walletId: 'wallet-okx',
+      apiCredentialId: 'cred-okx',
+      treasuryAsset: 'USDC',
+    },
+  });
+
+  assert.equal(updatedItem.walletProvider, 'okx');
+  assert.equal(updatedItem.walletId, 'wallet-okx');
+  assert.equal(updatedItem.apiCredentialId, 'cred-okx');
+  assert.equal(updatedItem.owsWalletId, 'wallet-okx');
+  assert.equal(updatedItem.agentApiKeyId, 'cred-okx');
 });
 
 test('repository factory selects postgres when database env is present', () => {

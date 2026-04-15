@@ -59,14 +59,14 @@ The current build supports two honest fallback paths:
 
 Important behavior:
 
-- both fallback modes still require a supported x402 spend network for the treasury worker, currently `USDC` on Base
+- both fallback modes still require a supported x402 spend network for the treasury worker, currently `USDC` on X Layer
 - `gift_card_fallback` can search Laso's catalog by merchant/brand query or use an explicit `fallbackProductId`
 - `prepaid_card_fallback` procures the prepaid card but does not pretend the downstream merchant checkout is complete
 - fallback procurement is recorded as an intermediate execution artifact, not a fake final purchase
 
 Operational rule:
 
-- if the treasury is `RLUSD` on `XRPL`, the app should treat Laso fallback as blocked by network until the user switches the treasury to `USDC` on Base
+- if the treasury is `RLUSD` on `XRPL`, the app should treat Laso fallback as blocked by network until the user switches the treasury to `USDC` on X Layer
 - if a Laso search query is ambiguous, the worker should pause and require a specific `fallbackProductId` instead of guessing
 
 ## Operating Rule
@@ -74,7 +74,7 @@ Operational rule:
 The product should stay honest about what is live today:
 
 - direct crypto treasury funding is active
-- RLUSD / XRPL is the treasury default
+- OKX / X Layer is the primary treasury demo rail
 - XMTP is the notification plan
 - Allium is the deposit detection plan
 - Laso gift-card and prepaid fallback execution are wired for supported x402 treasury networks

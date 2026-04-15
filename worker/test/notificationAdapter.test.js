@@ -126,6 +126,55 @@ test('XmtpNotificationAdapter delivers through XMTP when recipient inbox is pres
   assert.equal(sent[0].inboxId, 'inbox-demo-1234');
 });
 
+test('XmtpNotificationAdapter prefers secure delivery text for XMTP when present', async () => {
+  const sent = [];
+  const adapter = new XmtpNotificationAdapter({
+    env: {
+      WORKER_NOTIFICATION_CHANNELS: 'xmtp',
+      WORKER_NOTIFICATION_XMTP_ENABLED: '1',
+      XMTP_WALLET_KEY: '0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      XMTP_DB_ENCRYPTION_KEY: '0xabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd',
+    },
+    createXmtpClient: async () => ({
+      conversations: {
+        async createDm(inboxId) {
+          return {
+            async sendText(text) {
+              sent.push({ inboxId, text });
+              return 'xmtp-message-secure';
+            },
+          };
+        },
+      },
+    }),
+  });
+
+  const result = await adapter.emitNotificationIntent({
+    id: 'notif-xmtp-secure',
+    userId: 'demo-user',
+    kind: 'purchase',
+    eventType: 'gift_card_fallback_procured',
+    title: 'Gift card ready',
+    message: 'Generic status only.',
+    channels: ['xmtp'],
+    deliveryState: 'queued',
+    metadata: {
+      notificationRecipient: {
+        xmtpInboxId: 'inbox-demo-secure',
+      },
+      secureDelivery: {
+        xmtpMessage: 'Code: ABCD-1234\nPIN: 7777',
+      },
+    },
+  });
+
+  assert.equal(result.status, 'delivered');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].inboxId, 'inbox-demo-secure');
+  assert.match(sent[0].text, /ABCD-1234/);
+  assert.doesNotMatch(sent[0].text, /Generic status only/);
+});
+
 test('XmtpNotificationAdapter falls back cleanly when xmtp recipient is missing', async () => {
   const adapter = new XmtpNotificationAdapter({
     env: {

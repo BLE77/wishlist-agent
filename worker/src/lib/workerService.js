@@ -16,6 +16,7 @@ import { resolveWalletScope, summarizeWalletScope } from './walletScope.js';
 const DEFAULT_JOB_LIMIT = 5;
 const DEFAULT_RETRY_DELAY_MS = 60_000;
 const TREASURY_BALANCE_EPSILON = 0.000001;
+const DEFAULT_TREASURY_MONITOR_PROVIDER = 'xlayer_rpc';
 
 function isAwaitingOnchainFundsResult(result = {}) {
   if (!result || typeof result !== 'object') return false;
@@ -74,6 +75,44 @@ function hasProcessedFundingEvent(runtime, fundingEventId) {
 
     return getFundingEventIdFromAuditLog(log) === fundingEventId;
   });
+}
+
+function stripSecureDelivery(result = {}) {
+  if (!result || typeof result !== 'object') return result;
+
+  const { secureDelivery, deliveryArtifact, ...safeResult } = result;
+  return safeResult;
+}
+
+function formatNotificationMoney(amount, currency = 'USD') {
+  const value = Number(amount);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  return `${currency} ${value.toFixed(2)}`;
+}
+
+function buildSecureDeliveryMetadata(result = {}, item = {}) {
+  const secureDelivery = result?.secureDelivery;
+  if (!secureDelivery || secureDelivery.kind !== 'gift_card') return null;
+
+  const lines = [
+    `WANT! gift card ready for ${item.normalizedTitle || 'your item'}.`,
+    secureDelivery.productName ? `Gift card: ${secureDelivery.productName}` : null,
+    formatNotificationMoney(secureDelivery.amount, secureDelivery.currency)
+      ? `Amount: ${formatNotificationMoney(secureDelivery.amount, secureDelivery.currency)}`
+      : null,
+    secureDelivery.redemptionCode ? `Code: ${secureDelivery.redemptionCode}` : null,
+    secureDelivery.pinCode ? `PIN: ${secureDelivery.pinCode}` : null,
+    secureDelivery.redemptionUrl ? `Redeem: ${secureDelivery.redemptionUrl}` : null,
+    'Keep this message private.',
+  ].filter(Boolean);
+
+  if (!lines.length) return null;
+
+  return {
+    kind: secureDelivery.kind,
+    provider: secureDelivery.provider || null,
+    xmtpMessage: lines.join('\n'),
+  };
 }
 
 export function createWorkerService({
@@ -136,8 +175,8 @@ export function createWorkerService({
         amount: balanceDelta,
         asset: walletContext.treasuryAsset,
         txHash: null,
-        provider: detection.provider || 'base_rpc',
-        externalRef: `${detection.provider || 'base_rpc'}:${walletContext.fundingAddress}:${detectedBalance}`,
+        provider: detection.provider || DEFAULT_TREASURY_MONITOR_PROVIDER,
+        externalRef: `${detection.provider || DEFAULT_TREASURY_MONITOR_PROVIDER}:${walletContext.fundingAddress}:${detectedBalance}`,
         metadata: {
           source: 'automatic_treasury_monitor',
           previousBalance,
@@ -157,7 +196,7 @@ export function createWorkerService({
           previousBalance,
           detectedBalance,
           balanceDelta,
-          provider: detection.provider || 'base_rpc',
+          provider: detection.provider || DEFAULT_TREASURY_MONITOR_PROVIDER,
           fundingEventId: fundingEvent.id,
           walletScope: summarizeWalletScope({ walletContext: nextWalletContext || walletContext }),
         },
@@ -178,7 +217,7 @@ export function createWorkerService({
             reason: 'automatic_treasury_monitor',
             fundingEventId: fundingEvent.id,
             detectedBalance,
-            provider: detection.provider || 'base_rpc',
+            provider: detection.provider || DEFAULT_TREASURY_MONITOR_PROVIDER,
           },
           runAt: timestamp,
         });
@@ -228,6 +267,7 @@ export function createWorkerService({
     itemId = null,
     purchaseAttemptId = null,
     metadata = {},
+    transportMetadata = {},
   }) {
     const notificationDeduplicationKey = getNotificationDeduplicationKey({
       kind,
@@ -303,7 +343,16 @@ export function createWorkerService({
         notificationPolicy,
       },
     });
-    const adapterResultRaw = await notificationAdapter.emitNotificationIntent(intent);
+    const adapterIntent = Object.keys(transportMetadata).length > 0
+      ? {
+          ...intent,
+          metadata: {
+            ...intent.metadata,
+            ...transportMetadata,
+          },
+        }
+      : intent;
+    const adapterResultRaw = await notificationAdapter.emitNotificationIntent(adapterIntent);
     const fallbackReadiness = notificationAdapter.getReadiness?.()
       ?? buildDefaultNotificationReadiness(intent.channels);
     const adapterReadiness = adapterResultRaw.readiness?.readiness
@@ -674,6 +723,8 @@ export function createWorkerService({
             : result.status === 'venmo_payment_queued'
               ? `Queued a Venmo payout fallback for ${item.normalizedTitle}.`
               : `Queued a PayPal payout fallback for ${item.normalizedTitle}.`);
+      const safeResult = stripSecureDelivery(result);
+      const secureDeliveryMetadata = buildSecureDeliveryMetadata(result, item);
 
       await repository.updatePurchaseAttempt(purchaseAttemptId, {
         state: procuredState,
@@ -690,7 +741,7 @@ export function createWorkerService({
         eventType: procuredEventType,
         detail: procuredMessage,
         metadata: {
-          result,
+          result: safeResult,
           walletScope: summarizeWalletScope(walletScope),
         },
       });
@@ -710,12 +761,15 @@ export function createWorkerService({
               ? 'Venmo payout queued'
               : 'PayPal payout queued',
         message: procuredMessage,
-        metadata: { result },
+        metadata: { result: safeResult },
+        transportMetadata: secureDeliveryMetadata
+          ? { secureDelivery: secureDeliveryMetadata }
+          : {},
       });
       await repository.completeJob(job.id, {
         purchaseAttemptId,
         procuredState,
-        result,
+        result: safeResult,
       });
       return;
     }
@@ -755,6 +809,8 @@ export function createWorkerService({
       || result.status === 'unsupported_network'
       || result.status === 'manual_required'
       || result.status === 'fallback_required'
+      || result.status === 'browser_checkout_ready'
+      || result.status === 'browser_checkout_unconfigured'
       || result.status === 'gift_card_fallback_ready'
       || result.status === 'gift_card_fallback_unconfigured'
       || result.status === 'prepaid_card_fallback_ready'
@@ -766,6 +822,10 @@ export function createWorkerService({
           ? 'blocked_manual_checkout_required'
         : result.status === 'fallback_required'
           ? 'awaiting_fallback_adapter'
+        : result.status === 'browser_checkout_ready'
+          ? 'awaiting_browser_checkout_adapter'
+        : result.status === 'browser_checkout_unconfigured'
+          ? 'blocked_browser_checkout_unconfigured'
           : result.status === 'gift_card_fallback_ready'
             ? 'awaiting_gift_card_fallback_adapter'
           : result.status === 'gift_card_fallback_unconfigured'
@@ -797,6 +857,10 @@ export function createWorkerService({
             ? 'purchase_blocked_manual_checkout_required'
           : blockedState === 'awaiting_fallback_adapter'
             ? 'purchase_awaiting_fallback_adapter'
+          : blockedState === 'awaiting_browser_checkout_adapter'
+            ? 'purchase_awaiting_browser_checkout_adapter'
+          : blockedState === 'blocked_browser_checkout_unconfigured'
+            ? 'purchase_blocked_browser_checkout_unconfigured'
           : blockedState === 'awaiting_gift_card_fallback_adapter'
             ? 'purchase_awaiting_gift_card_fallback_adapter'
           : blockedState === 'blocked_gift_card_fallback_unconfigured'

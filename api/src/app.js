@@ -8,8 +8,9 @@ import { parseAlliumWebhookPayload, verifyAlliumWebhook } from './lib/allium.js'
 import { createAnthropicPreviewEnricher } from './lib/anthropic.js';
 import { scrapeProductPage as defaultScrapeProductPage } from './lib/firecrawl.js';
 import { buildNotificationStatus, normalizeNotificationPreferences, validateNotificationPreferences } from './lib/notifications.js';
-import { createOwsService, deriveOwsChainId } from './lib/ows.js';
+import { createOwsService } from './lib/ows.js';
 import { createStorageFromEnv } from './lib/storage/index.js';
+import { createWalletProvider, deriveWalletChainId, hasOkxAuthCredentials, isSupportedSpendChain, normalizeWalletMode, resolveWalletProviderId } from './lib/wallet-provider.js';
 import {
   AVAILABILITY_STATUS,
   CLARIFICATION_STATUS,
@@ -219,7 +220,7 @@ function normalizeWalletAddress(value) {
 
 function buildWalletAuthMessage({ address, nonce, issuedAt, expiresAt }) {
   return [
-    'Sign in to Wishlist Agent with your Base wallet.',
+    'Sign in to WANT! with your wallet.',
     '',
     `Address: ${address}`,
     `Nonce: ${nonce}`,
@@ -417,41 +418,47 @@ function resolveFundingEventType({ fundingIntent, itemId }) {
   return 'crypto_deposit';
 }
 
-async function ensureProvisionedWalletContext({ storage, owsService, userId, force = false }) {
+async function ensureProvisionedWalletContext({ storage, owsService, env = process.env, userId, force = false }) {
   const [profile, walletContext] = await Promise.all([
     storage.getProfile(userId),
     storage.getWalletContext(userId),
   ]);
 
   const expectedTreasuryAsset = profile.treasuryAsset || walletContext.treasuryAsset || 'USDC';
-  const expectedChainId = deriveOwsChainId(expectedTreasuryAsset);
-  const hasRealFundingAddress = Boolean(walletContext.fundingAddress && !walletContext.fundingAddress.includes('demo'));
-  const hasRealWallet = Boolean(walletContext.owsWalletId && !walletContext.owsWalletId.includes('demo'));
-  const hasRealKey = Boolean(walletContext.agentApiKeyId && !walletContext.agentApiKeyId.includes('demo'));
+  const walletProvider = createWalletProvider({
+    env,
+    owsService,
+    profile,
+    walletContext,
+  });
+  const expectedChainId = walletProvider.deriveChainId(expectedTreasuryAsset);
+  const hasRealSpendContext = walletProvider.hasSpendContext(walletContext);
   const chainMatches = !walletContext.chainId || walletContext.chainId === expectedChainId;
   const assetMatches = !walletContext.treasuryAsset || walletContext.treasuryAsset === expectedTreasuryAsset;
 
-  if (!force && hasRealFundingAddress && hasRealWallet && hasRealKey && chainMatches && assetMatches) {
+  if (!force && hasRealSpendContext && chainMatches && assetMatches) {
     return {
       profile,
       walletContext,
       provisioned: false,
       alreadyProvisioned: true,
-      provisioningAvailable: owsService.canProvision(profile),
+      provisioningAvailable: walletProvider.canProvision(profile, walletContext),
+      walletProvider: walletProvider.id,
     };
   }
 
-  if (!owsService.canProvision(profile)) {
+  if (!walletProvider.canProvision(profile, walletContext)) {
     return {
       profile,
       walletContext,
       provisioned: false,
       alreadyProvisioned: false,
       provisioningAvailable: false,
+      walletProvider: walletProvider.id,
     };
   }
 
-  const provisioned = await owsService.provisionWalletContext({
+  const provisioned = await walletProvider.provisionWalletContext({
     profile,
     walletContext,
   });
@@ -464,6 +471,7 @@ async function ensureProvisionedWalletContext({ storage, owsService, userId, for
     alreadyProvisioned: false,
     provisioningAvailable: true,
     details: provisioned,
+    walletProvider: walletProvider.id,
   };
 }
 
@@ -497,27 +505,45 @@ function isX402CompatibleTreasuryChain(treasuryAsset = 'USDC') {
 }
 
 function isX402CompatibleChainId(chainId = '') {
-  const normalized = String(chainId || '').trim().toLowerCase();
-  return normalized === 'eip155:8453' || normalized === 'base:mainnet';
+  return isSupportedSpendChain(chainId);
 }
 
-function buildTreasuryIntegration({ profile = {}, walletContext = {} } = {}) {
+function buildTreasuryIntegration({ env = process.env, owsService, profile = {}, walletContext = {} } = {}) {
+  const provider = createWalletProvider({ env, owsService, profile, walletContext });
+  const setupPlan = provider.buildSetupPlan({ profile, walletContext });
   const chainId = String(walletContext?.chainId || '').trim().toLowerCase();
-  const hasSpendContext = Boolean(walletContext?.fundingAddress && walletContext?.owsWalletId && walletContext?.agentApiKeyId);
-  const x402Compatible = chainId
-    ? isX402CompatibleChainId(chainId)
-    : isX402CompatibleTreasuryChain(profile.treasuryAsset || 'USDC');
+  const hasSpendContext = provider.hasSpendContext(walletContext);
+  const workerReady = setupPlan?.runtime?.readyForWorker ?? hasSpendContext;
+  const treasuryAsset = profile.treasuryAsset || walletContext.treasuryAsset || 'USDC';
+  const x402Compatible = provider.id === 'okx'
+    && isX402CompatibleTreasuryChain(treasuryAsset)
+    && (chainId ? isX402CompatibleChainId(chainId) : true);
+  const rail = provider.id === 'okx'
+    ? `${treasuryAsset}_XLAYER`
+    : 'LEGACY_MIGRATION_ONLY';
 
   return {
-    rail: profile.treasuryAsset === 'USDC' ? 'USDC_BASE' : 'RLUSD_XRPL',
+    provider: provider.id,
+    rail,
     fundingStrategy: 'crypto_first',
+    workerReady,
     x402Compatible,
     executionState: !hasSpendContext
       ? 'provisioning_pending'
+      : !workerReady
+        ? 'worker_session_pending'
       : x402Compatible
         ? 'compatible_requires_item_target'
         : 'blocked_unsupported_network',
   };
+}
+
+function isWalletLiveReady({ env = process.env, owsService, profile = {}, walletContext = {} } = {}) {
+  const provider = createWalletProvider({ env, owsService, profile, walletContext });
+  if (!provider.hasSpendContext(walletContext)) return false;
+
+  const setupPlan = provider.buildSetupPlan({ profile, walletContext });
+  return setupPlan?.runtime?.readyForWorker ?? true;
 }
 
 function buildIntegrationStatus({ env = process.env, profile = {}, walletContext = {}, owsService }) {
@@ -529,21 +555,33 @@ function buildIntegrationStatus({ env = process.env, profile = {}, walletContext
   const anthropicConfigured = Boolean(String(env.ANTHROPIC_API_KEY || '').trim());
   const anthropicModel = String(env.ANTHROPIC_MODEL || 'claude-3-5-haiku-latest').trim();
 
+  const walletProvider = createWalletProvider({ env, owsService, profile, walletContext });
+
   return {
     treasury: {
-      ...buildTreasuryIntegration({ profile, walletContext }),
-      provisioningAvailable: owsService.canProvision(profile),
+      ...buildTreasuryIntegration({ env, owsService, profile, walletContext }),
+      provisioningAvailable: walletProvider.canProvision(profile, walletContext),
     },
     notifications,
     sponsors: {
+      okx: {
+        selected: walletProvider.id === 'okx',
+        configured: walletProvider.id === 'okx' && hasOkxAuthCredentials(env),
+        provider: walletProvider.id,
+        authNetwork: walletProvider.authNetwork(),
+        walletLabel: walletProvider.walletLabel(),
+        apiKeyConfigured: hasOkxAuthCredentials(env),
+        apiCredentialsConfigured: hasOkxAuthCredentials(env),
+      },
       allium: {
         configured: alliumConfigured,
         webhookSecretConfigured: Boolean(env.ALLIUM_WEBHOOK_SECRET),
         insecureWebhookFallbackAllowed: String(env.ALLIUM_ALLOW_INSECURE_WEBHOOKS || '').trim().toLowerCase() === 'true',
       },
       ripple: {
-        configured: true,
-        treasuryAsset: profile.treasuryAsset || 'USDC',
+        configured: String(walletContext?.chainId || '').trim().toLowerCase().startsWith('xrpl:')
+          || String(profile.treasuryAsset || walletContext?.treasuryAsset || '').trim().toUpperCase() === 'RLUSD',
+        treasuryAsset: profile.treasuryAsset || walletContext?.treasuryAsset || 'USDC',
       },
       xmtp: {
         configured: notifications.integrations.xmtp.configured,
@@ -559,13 +597,32 @@ function buildIntegrationStatus({ env = process.env, profile = {}, walletContext
 }
 
 function hasRealSpendContext(walletContext = {}) {
+  const normalizedChainId = String(walletContext?.chainId || '').trim().toLowerCase();
+  const provider = walletContext?.walletProvider
+    ? (normalizeWalletMode(walletContext.walletProvider) === 'OWS' ? 'ows' : 'okx')
+    : normalizedChainId === 'base:mainnet' || normalizedChainId === 'eip155:8453' || normalizedChainId.startsWith('xrpl:')
+      ? 'ows'
+      : 'okx';
+
+  if (provider === 'ows') {
+    return Boolean(
+      walletContext?.fundingAddress
+      && !String(walletContext.fundingAddress).includes('demo')
+      && walletContext?.owsWalletId
+      && !String(walletContext.owsWalletId).includes('demo')
+      && walletContext?.agentApiKeyId
+      && !String(walletContext.agentApiKeyId).includes('demo'),
+    );
+  }
+
   return Boolean(
-    walletContext?.fundingAddress
+    normalizeWalletAddress(walletContext?.fundingAddress)
+    && walletContext?.fundingAddress
     && !String(walletContext.fundingAddress).includes('demo')
-    && walletContext?.owsWalletId
-    && !String(walletContext.owsWalletId).includes('demo')
     && walletContext?.agentApiKeyId
-    && !String(walletContext.agentApiKeyId).includes('demo'),
+    && !String(walletContext.agentApiKeyId).includes('demo')
+    && walletContext?.chainId
+    && walletContext?.treasuryAsset,
   );
 }
 
@@ -580,13 +637,19 @@ function buildExecutionSummary({ item, walletContext = {} }) {
     reasons: ['evaluation_unavailable'],
   };
   const spendContextReady = hasRealSpendContext(walletContext);
-  const x402CompatibleNetwork = walletContext?.chainId
-    ? isX402CompatibleChainId(walletContext.chainId)
-    : isX402CompatibleTreasuryChain(item.treasuryAsset || walletContext.treasuryAsset || 'USDC');
+  const x402CompatibleNetwork = isX402CompatibleTreasuryChain(item.treasuryAsset || walletContext.treasuryAsset || 'USDC')
+    && (walletContext?.chainId ? isX402CompatibleChainId(walletContext.chainId) : true);
   const directProvider = item.paymentRail === 'mpp' ? 'mpp' : 'x402';
   const directReady = Boolean(item.executionMode === EXECUTION_MODES.X402_DIRECT && item.paymentTargetUrl);
+  const browserCheckoutReady = Boolean(
+    item.executionMode === EXECUTION_MODES.BROWSER_CHECKOUT
+      && item.sourceUrl
+      && item.fallbackProvider
+      && item.fallbackProductType === 'prepaid_card',
+  );
   const fallbackAvailable = Boolean(item.fallbackProvider);
   const fallbackReady = fallbackAvailable && [
+    EXECUTION_MODES.BROWSER_CHECKOUT,
     EXECUTION_MODES.GIFT_CARD_FALLBACK,
     EXECUTION_MODES.PREPAID_CARD_FALLBACK,
     EXECUTION_MODES.VENMO_PAYOUT_FALLBACK,
@@ -604,6 +667,12 @@ function buildExecutionSummary({ item, walletContext = {} }) {
   if (item.executionMode === EXECUTION_MODES.X402_DIRECT && !item.paymentTargetUrl) {
     blockingReasons.push('payment_target_missing');
   }
+  if (item.executionMode === EXECUTION_MODES.BROWSER_CHECKOUT && !item.sourceUrl) {
+    blockingReasons.push('source_url_missing');
+  }
+  if (item.executionMode === EXECUTION_MODES.BROWSER_CHECKOUT && !browserCheckoutReady) {
+    blockingReasons.push('browser_checkout_instrument_missing');
+  }
   if (item.executionMode === EXECUTION_MODES.MANUAL_CHECKOUT_REQUIRED) {
     blockingReasons.push('manual_checkout_required');
   }
@@ -612,7 +681,7 @@ function buildExecutionSummary({ item, walletContext = {} }) {
     && evaluation.approved
     && approval.approved
     && (!requiresX402CompatibleNetwork || x402CompatibleNetwork)
-    && (directReady || fallbackReady);
+    && (directReady || (fallbackReady && (item.executionMode !== EXECUTION_MODES.BROWSER_CHECKOUT || browserCheckoutReady)));
 
   let state = 'ready';
   let nextAction = 'queue_execution';
@@ -632,6 +701,12 @@ function buildExecutionSummary({ item, walletContext = {} }) {
   } else if (item.executionMode === EXECUTION_MODES.X402_DIRECT && !item.paymentTargetUrl) {
     state = 'missing_payment_target';
     nextAction = 'add_payment_target';
+  } else if (item.executionMode === EXECUTION_MODES.BROWSER_CHECKOUT && !item.sourceUrl) {
+    state = 'missing_source_url';
+    nextAction = 'attach_product_url';
+  } else if (item.executionMode === EXECUTION_MODES.BROWSER_CHECKOUT && !browserCheckoutReady) {
+    state = 'browser_checkout_unconfigured';
+    nextAction = 'configure_browser_checkout_funding';
   } else if (item.executionMode === EXECUTION_MODES.MANUAL_CHECKOUT_REQUIRED) {
     state = 'manual_checkout_only';
     nextAction = 'configure_fallback_or_direct_target';
@@ -639,10 +714,11 @@ function buildExecutionSummary({ item, walletContext = {} }) {
 
   return {
     mode: item.executionMode || EXECUTION_MODES.MANUAL_CHECKOUT_REQUIRED,
-    provider: directProvider,
+    provider: item.executionMode === EXECUTION_MODES.BROWSER_CHECKOUT ? 'browser_checkout' : directProvider,
     target: {
       rail: item.paymentRail,
       paymentTargetUrl: item.paymentTargetUrl || null,
+      sourceUrl: item.sourceUrl || null,
       ready: directReady,
     },
     fallback: {
@@ -671,7 +747,14 @@ function buildExecutionSummary({ item, walletContext = {} }) {
 }
 
 function serializeWalletContextResponse(walletContext = {}, { includeIdentifiers = true } = {}) {
+  const normalizedChainId = String(walletContext.chainId || '').trim().toLowerCase();
+  const walletProvider = walletContext.walletProvider
+    ? (normalizeWalletMode(walletContext.walletProvider) === 'OWS' ? 'ows' : 'okx')
+    : normalizedChainId === 'base:mainnet' || normalizedChainId === 'eip155:8453' || normalizedChainId.startsWith('xrpl:')
+      ? 'ows'
+      : 'okx';
   const serialized = {
+    walletProvider,
     fundingAddress: walletContext.fundingAddress ?? null,
     chainId: walletContext.chainId ?? null,
     treasuryAsset: walletContext.treasuryAsset ?? null,
@@ -685,6 +768,9 @@ function serializeWalletContextResponse(walletContext = {}, { includeIdentifiers
 
   if (includeIdentifiers) {
     serialized.userId = walletContext.userId ?? null;
+    serialized.walletId = walletContext.walletId ?? walletContext.owsWalletId ?? null;
+    serialized.policyId = walletContext.owsPolicyId ?? null;
+    serialized.apiCredentialId = walletContext.apiCredentialId ?? walletContext.agentApiKeyId ?? null;
     serialized.owsWalletId = walletContext.owsWalletId ?? null;
     serialized.owsPolicyId = walletContext.owsPolicyId ?? null;
     serialized.agentApiKeyId = walletContext.agentApiKeyId ?? null;
@@ -822,6 +908,15 @@ function sanitizeProfilePatch(body = {}) {
     };
   }
 
+  if (patch.walletMode !== undefined) {
+    patch.walletMode = normalizeWalletMode(patch.walletMode);
+  }
+
+  if (patch.treasuryAsset !== undefined) {
+    const normalizedTreasuryAsset = String(patch.treasuryAsset || '').trim().toUpperCase();
+    patch.treasuryAsset = normalizedTreasuryAsset === 'USDC' ? 'USDC' : normalizedTreasuryAsset || 'USDC';
+  }
+
   return patch;
 }
 
@@ -877,6 +972,7 @@ function mergeNotificationPreferences(current = {}, patch = {}) {
 function serializeProfileResponse(profile, env) {
   return {
     ...profile,
+    walletMode: normalizeWalletMode(profile.walletMode || null),
     auth: serializeAuthIdentity(profile),
     notificationPreferences: normalizeNotificationPreferences(profile.notificationPreferences || {}),
     share: publicShareResponse(profile),
@@ -894,6 +990,7 @@ function explicitUserIdFromRequest(c) {
 async function reconcileTreasuryFunding({
   storage,
   owsService,
+  env = process.env,
   userId,
   fundingIntent = null,
   body = {},
@@ -901,6 +998,7 @@ async function reconcileTreasuryFunding({
   const ensured = await ensureProvisionedWalletContext({
     storage,
     owsService,
+    env,
     userId,
   });
   const { walletContext } = ensured;
@@ -1270,13 +1368,14 @@ export async function createApp({
     const profile = await storage.getProfile(userId);
     const walletContext = await storage.getWalletContext(userId);
     const integrations = buildIntegrationStatus({ env, profile, walletContext, owsService });
+    const walletProvider = createWalletProvider({ env, owsService, profile, walletContext });
 
     return c.json({
       status: 'ok',
       service: 'wishlist-agent-api',
       storageBackend: storage.backend,
       fundingStrategy: 'crypto_first',
-      provisioningAvailable: owsService.canProvision(profile),
+      provisioningAvailable: walletProvider.canProvision(profile, walletContext),
       firecrawlConfigured: Boolean(env.FIRECRAWL_API_KEY),
       anthropicConfigured: Boolean(String(env.ANTHROPIC_API_KEY || '').trim()),
       sourceTypes: Object.values(SOURCE_TYPES),
@@ -1284,7 +1383,10 @@ export async function createApp({
       walletContext: serializeWalletContextResponse(walletContext, { includeIdentifiers: false }),
       notifications: integrations.notifications,
       integrations,
-      ows: serializeOwsSetupPlan(owsService.buildSetupPlan({ profile, walletContext }), { includeTokenPath: false }),
+      setup: serializeOwsSetupPlan(walletProvider.buildSetupPlan({ profile, walletContext }), { includeTokenPath: false }),
+      ows: walletProvider.id === 'ows'
+        ? serializeOwsSetupPlan(walletProvider.buildSetupPlan({ profile, walletContext }), { includeTokenPath: false })
+        : null,
     });
   });
 
@@ -1307,14 +1409,7 @@ export async function createApp({
       }),
       integrations: buildIntegrationStatus({ env, profile, walletContext, owsService }),
       share: publicShareResponse(profile),
-      walletProvisioned: Boolean(
-        walletContext.fundingAddress
-        && !walletContext.fundingAddress.includes('demo')
-        && walletContext.owsWalletId
-        && !walletContext.owsWalletId.includes('demo')
-        && walletContext.agentApiKeyId
-        && !walletContext.agentApiKeyId.includes('demo'),
-      ),
+      walletProvisioned: isWalletLiveReady({ env, owsService, profile, walletContext }),
     });
   });
 
@@ -1366,12 +1461,25 @@ export async function createApp({
       profile = await storage.upsertProfile(userId, profilePatch);
     }
 
+    const nextProfileForWalletContext = {
+      ...currentProfile,
+      ...profilePatch,
+    };
     const treasuryAssetChanged = Boolean(profilePatch.treasuryAsset && profilePatch.treasuryAsset !== currentProfile.treasuryAsset);
+    const walletModeChanged = Boolean(profilePatch.walletMode && profilePatch.walletMode !== currentProfile.walletMode);
 
-    if (treasuryAssetChanged) {
+    if (treasuryAssetChanged || walletModeChanged) {
       await storage.upsertWalletContext(userId, {
-        treasuryAsset: profilePatch.treasuryAsset,
-        chainId: deriveOwsChainId(profilePatch.treasuryAsset),
+        walletProvider: resolveWalletProviderId({
+          env,
+          profile: nextProfileForWalletContext,
+        }),
+        treasuryAsset: nextProfileForWalletContext.treasuryAsset,
+        chainId: deriveWalletChainId({
+          treasuryAsset: nextProfileForWalletContext.treasuryAsset,
+          env,
+          profile: nextProfileForWalletContext,
+        }),
       });
     }
 
@@ -1380,6 +1488,7 @@ export async function createApp({
       ? await ensureProvisionedWalletContext({
         storage,
         owsService,
+        env,
         userId,
         force: treasuryAssetChanged,
       })
@@ -1388,7 +1497,12 @@ export async function createApp({
         walletContext: await storage.getWalletContext(userId),
         provisioned: false,
         alreadyProvisioned: false,
-        provisioningAvailable: owsService.canProvision(profile),
+        provisioningAvailable: createWalletProvider({
+          env,
+          owsService,
+          profile,
+          walletContext: await storage.getWalletContext(userId),
+        }).canProvision(profile, await storage.getWalletContext(userId)),
       };
 
     await storage.createAuditLog(
@@ -1401,7 +1515,12 @@ export async function createApp({
           : 'Bootstrapped a user session without provisioning the treasury wallet.',
         metadataJson: {
           requestedUserId: requestedUserId || null,
-          walletProvisioned: Boolean(ensured.provisioned || ensured.alreadyProvisioned),
+          walletProvisioned: isWalletLiveReady({
+            env,
+            owsService,
+            profile: ensured.profile,
+            walletContext: ensured.walletContext,
+          }),
         },
       }),
     );
@@ -1425,7 +1544,12 @@ export async function createApp({
       integrations: buildIntegrationStatus({ env, profile: ensured.profile, walletContext: ensured.walletContext, owsService }),
       share: publicShareResponse(ensured.profile),
       provisioningAvailable: ensured.provisioningAvailable,
-      walletProvisioned: Boolean(ensured.provisioned || ensured.alreadyProvisioned),
+      walletProvisioned: isWalletLiveReady({
+        env,
+        owsService,
+        profile: ensured.profile,
+        walletContext: ensured.walletContext,
+      }),
     }, requestedUserId ? 200 : 201);
   });
 
@@ -1466,6 +1590,8 @@ export async function createApp({
       address,
       requestedByUserId: activeUserId || null,
     });
+    const challengeProfile = activeUserId ? await storage.getProfile(activeUserId) : {};
+    const walletProvider = createWalletProvider({ env, owsService, profile: challengeProfile });
 
     return c.json({
       walletAddress: address,
@@ -1474,7 +1600,7 @@ export async function createApp({
       nonce: challenge.nonce,
       issuedAt: challenge.issuedAt,
       expiresAt: challenge.expiresAt,
-      network: 'base',
+      network: walletProvider.authNetwork(),
       requestedByUserId: challenge.requestedByUserId,
     }, 201);
   });
@@ -1542,11 +1668,19 @@ export async function createApp({
     const nextProfile = await storage.upsertProfile(userId, {
       authWalletAddress: address,
       email: currentProfile.email || `${userId}@example.com`,
+      walletMode: normalizeWalletMode(currentProfile.walletMode || null),
     });
     const ensured = await ensureProvisionedWalletContext({
       storage,
       owsService,
+      env,
       userId,
+    });
+    const walletProvider = createWalletProvider({
+      env,
+      owsService,
+      profile: nextProfile,
+      walletContext: ensured.walletContext,
     });
 
     await storage.createAuditLog(
@@ -1554,8 +1688,8 @@ export async function createApp({
         userId,
         eventType: activeUserId ? 'wallet_linked' : 'wallet_authenticated',
         detail: activeUserId
-          ? 'Linked a Base wallet to the active Wishlist Agent session.'
-          : 'Authenticated into Wishlist Agent with a Base wallet signature.',
+          ? `Linked an ${walletProvider.walletLabel()} to the active WANT! session.`
+          : `Authenticated into WANT! with an ${walletProvider.walletLabel()} signature.`,
         metadataJson: {
           walletAddress: address,
           requestedByUserId: challenge.requestedByUserId,
@@ -1581,7 +1715,12 @@ export async function createApp({
       }),
       integrations: buildIntegrationStatus({ env, profile: nextProfile, walletContext: ensured.walletContext, owsService }),
       share: publicShareResponse(nextProfile),
-      walletProvisioned: Boolean(ensured.provisioned || ensured.alreadyProvisioned),
+      walletProvisioned: isWalletLiveReady({
+        env,
+        owsService,
+        profile: nextProfile,
+        walletContext: ensured.walletContext,
+      }),
     });
   });
 
@@ -1590,11 +1729,12 @@ export async function createApp({
     const profile = await storage.getProfile(userId);
     const walletContext = await storage.getWalletContext(userId);
     const integrations = buildIntegrationStatus({ env, profile, walletContext, owsService });
+    const walletProvider = createWalletProvider({ env, owsService, profile, walletContext });
 
     return c.json({
-      ...owsService.buildSetupPlan({ profile, walletContext }),
+      ...walletProvider.buildSetupPlan({ profile, walletContext }),
       fundingStrategy: 'crypto_first',
-      provisioningAvailable: owsService.canProvision(profile),
+      provisioningAvailable: walletProvider.canProvision(profile, walletContext),
       notifications: integrations.notifications,
       integrations,
       funding: {
@@ -1609,42 +1749,102 @@ export async function createApp({
 
   app.post('/api/ows/provision', async (c) => {
     const userId = getUserId(c, defaultUserId);
-    const result = await ensureProvisionedWalletContext({
-      storage,
-      owsService,
-      userId,
-      force: true,
-    });
+    const profile = await storage.getProfile(userId);
+    const walletContext = await storage.getWalletContext(userId);
+    const walletProvider = createWalletProvider({ env, owsService, profile, walletContext });
 
-    if (!result.provisioningAvailable) {
+    if (!walletProvider.canProvision(profile, walletContext)) {
       return c.json({
-        error: 'OWS live provisioning is not available in this environment',
+        error: 'Live wallet provisioning is not available in this environment',
         fundingStrategy: 'crypto_first',
       }, 412);
     }
+
+    const ensured = await ensureProvisionedWalletContext({
+      storage,
+      owsService,
+      env,
+      userId,
+      force: true,
+    });
 
     await storage.createAuditLog(
       buildAuditLog({
         userId,
         itemId: null,
-        eventType: result.alreadyProvisioned ? 'wallet_provision_checked' : 'wallet_provisioned',
-        detail: result.alreadyProvisioned
-          ? 'Verified the existing per-user treasury wallet context'
-          : 'Provisioned a per-user treasury wallet, policy, and shopper agent key',
+        eventType: 'wallet_provisioned',
+        detail: 'Provisioned a per-user treasury wallet, policy, and shopper agent key',
         metadataJson: {
-          fundingAddress: result.walletContext.fundingAddress,
-          owsWalletId: result.walletContext.owsWalletId,
-          owsPolicyId: result.walletContext.owsPolicyId,
-          agentApiKeyId: result.walletContext.agentApiKeyId,
+          fundingAddress: ensured.walletContext.fundingAddress,
+          owsWalletId: ensured.walletContext.owsWalletId,
+          owsPolicyId: ensured.walletContext.owsPolicyId,
+          agentApiKeyId: ensured.walletContext.agentApiKeyId,
+          walletProvider: walletProvider.id,
         },
       }),
     );
 
     return c.json({
       fundingStrategy: 'crypto_first',
+      provisioned: true,
+      walletContext: serializeWalletContextResponse(ensured.walletContext),
+      ows: walletProvider.buildSetupPlan({
+        profile: ensured.profile,
+        walletContext: ensured.walletContext,
+      }),
+    }, 201);
+  });
+
+  app.get('/api/wallet/setup', async (c) => {
+    const userId = getUserId(c, defaultUserId);
+    const profile = await storage.getProfile(userId);
+    const walletContext = await storage.getWalletContext(userId);
+    const integrations = buildIntegrationStatus({ env, profile, walletContext, owsService });
+    const walletProvider = createWalletProvider({ env, owsService, profile, walletContext });
+
+    return c.json({
+      ...walletProvider.buildSetupPlan({ profile, walletContext }),
+      fundingStrategy: 'crypto_first',
+      provisioningAvailable: walletProvider.canProvision(profile, walletContext),
+      notifications: integrations.notifications,
+      integrations,
+      funding: {
+        preferredPath: 'crypto',
+        depositInstructions: buildDepositInstructions({
+          walletContext,
+          source: 'owner',
+        }),
+      },
+    });
+  });
+
+  app.post('/api/wallet/provision', async (c) => {
+    const userId = getUserId(c, defaultUserId);
+    const result = await ensureProvisionedWalletContext({
+      storage,
+      owsService,
+      env,
+      userId,
+      force: true,
+    });
+
+    if (!result.provisioningAvailable) {
+      return c.json({
+        error: 'Live wallet provisioning is not available in this environment',
+        fundingStrategy: 'crypto_first',
+      }, 412);
+    }
+
+    return c.json({
+      fundingStrategy: 'crypto_first',
       provisioned: result.provisioned,
       walletContext: serializeWalletContextResponse(result.walletContext),
-      ows: owsService.buildSetupPlan({
+      setup: createWalletProvider({
+        env,
+        owsService,
+        profile: result.profile,
+        walletContext: result.walletContext,
+      }).buildSetupPlan({
         profile: result.profile,
         walletContext: result.walletContext,
       }),
@@ -1656,6 +1856,7 @@ export async function createApp({
     const ensured = await ensureProvisionedWalletContext({
       storage,
       owsService,
+      env,
       userId,
     });
     const { profile, walletContext } = ensured;
@@ -1714,12 +1915,25 @@ export async function createApp({
     }
     const nextProfile = await storage.upsertProfile(userId, patch);
 
+    const nextProfileForWalletContext = {
+      ...currentProfile,
+      ...patch,
+    };
     const treasuryAssetChanged = Boolean(patch.treasuryAsset && patch.treasuryAsset !== currentProfile.treasuryAsset);
+    const walletModeChanged = Boolean(patch.walletMode && patch.walletMode !== currentProfile.walletMode);
 
-    if (treasuryAssetChanged) {
+    if (treasuryAssetChanged || walletModeChanged) {
       await storage.upsertWalletContext(userId, {
-        treasuryAsset: patch.treasuryAsset,
-        chainId: deriveOwsChainId(patch.treasuryAsset),
+        walletProvider: resolveWalletProviderId({
+          env,
+          profile: nextProfileForWalletContext,
+        }),
+        treasuryAsset: nextProfileForWalletContext.treasuryAsset,
+        chainId: deriveWalletChainId({
+          treasuryAsset: nextProfileForWalletContext.treasuryAsset,
+          env,
+          profile: nextProfileForWalletContext,
+        }),
       });
     }
 
@@ -1737,6 +1951,7 @@ export async function createApp({
       ? await ensureProvisionedWalletContext({
         storage,
         owsService,
+        env,
         userId,
         force: treasuryAssetChanged,
       })
@@ -1745,7 +1960,12 @@ export async function createApp({
     return c.json({
       ...serializeProfileResponse(nextProfile, env),
       walletContext: serializeWalletContextResponse(ensured.walletContext),
-      walletProvisioned: Boolean(ensured.provisioned || ensured.alreadyProvisioned),
+      walletProvisioned: isWalletLiveReady({
+        env,
+        owsService,
+        profile: nextProfile,
+        walletContext: ensured.walletContext,
+      }),
     });
   });
 
@@ -2272,6 +2492,7 @@ export async function createApp({
     const ensured = await ensureProvisionedWalletContext({
       storage,
       owsService,
+      env,
       userId,
     });
     const { profile, walletContext } = ensured;
@@ -2437,7 +2658,7 @@ export async function createApp({
         itemId: id,
         eventType: serialized.evaluation.approved ? 'policy_approved' : 'policy_denied',
         detail: serialized.evaluation.approved
-          ? 'Item passed OWS guardrails and is eligible for auto-buy via x402/MPP'
+          ? 'Item passed automated treasury guardrails and is eligible for auto-buy via x402/MPP'
           : `Denied: ${serialized.evaluation.reasons.join(', ')}`,
       }),
     );
@@ -2502,6 +2723,7 @@ export async function createApp({
     const ensured = await ensureProvisionedWalletContext({
       storage,
       owsService,
+      env,
       userId: profile.userId,
     });
     const fundingProvider = resolveFundingProvider(body);

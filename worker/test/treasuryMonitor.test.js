@@ -6,6 +6,8 @@ import { BaseUsdcTreasuryMonitor } from '../src/lib/treasuryMonitor.js';
 test('BaseUsdcTreasuryMonitor detects a Base USDC balance from ERC20 balanceOf', async () => {
   const monitor = new BaseUsdcTreasuryMonitor({
     env: {
+      WORKER_TREASURY_PROVIDER: 'legacy',
+      WORKER_TREASURY_CHAIN_ID: 'eip155:8453',
       WORKER_BASE_USDC_MONITOR_ENABLED: '1',
       BASE_RPC_URL: 'https://base-rpc.example',
     },

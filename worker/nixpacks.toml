@@ -1,8 +1,11 @@
 [phases.setup]
-nixPkgs = ["nodejs_22"]
+nixPkgs = ["nodejs_22", "curl", "bash", "chromium"]
 
 [phases.install]
-cmds = ["npm ci"]
+cmds = [
+  "npm ci",
+  "onchainos --version >/dev/null 2>&1 || curl -fsSL https://raw.githubusercontent.com/okx/onchainos-skills/main/install.sh | sh"
+]
 
 [start]
 cmd = "npm start"

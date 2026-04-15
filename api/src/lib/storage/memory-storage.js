@@ -7,6 +7,51 @@ import {
   createDefaultWalletContext,
 } from './defaults.js';
 
+function normalizeValue(value) {
+  if (value === null || value === undefined) return null;
+  const next = String(value).trim();
+  return next.length > 0 ? next : null;
+}
+
+function inferWalletProvider(value) {
+  const chainId = normalizeValue(value)?.toLowerCase() ?? null;
+  if (!chainId) return null;
+  if (chainId === 'eip155:196' || chainId === 'xlayer:mainnet' || chainId === 'xlayer:196' || chainId === 'okb:196') {
+    return 'okx';
+  }
+  return null;
+}
+
+function normalizeWalletContextPatch(current = {}, patch = {}) {
+  const hasExplicitWalletId = Object.prototype.hasOwnProperty.call(patch, 'walletId')
+    || Object.prototype.hasOwnProperty.call(patch, 'owsWalletId');
+  const hasExplicitApiCredentialId = Object.prototype.hasOwnProperty.call(patch, 'apiCredentialId')
+    || Object.prototype.hasOwnProperty.call(patch, 'agentApiKeyId');
+  const hasExplicitWalletProvider = Object.prototype.hasOwnProperty.call(patch, 'walletProvider');
+  const walletId = hasExplicitWalletId
+    ? normalizeValue(patch.walletId ?? patch.owsWalletId)
+    : (current.walletId ?? current.owsWalletId ?? null);
+  const apiCredentialId = hasExplicitApiCredentialId
+    ? normalizeValue(patch.apiCredentialId ?? patch.agentApiKeyId)
+    : (current.apiCredentialId ?? current.agentApiKeyId ?? null);
+  const chainId = normalizeValue(patch.chainId) ?? current.chainId ?? null;
+  const explicitWalletProvider = hasExplicitWalletProvider
+    ? normalizeValue(patch.walletProvider)?.toLowerCase()
+    : null;
+  const walletProvider = hasExplicitWalletProvider
+    ? explicitWalletProvider
+    : inferWalletProvider(chainId) ?? current.walletProvider ?? null;
+
+  return {
+    ...patch,
+    walletProvider,
+    walletId,
+    apiCredentialId,
+    owsWalletId: walletId,
+    agentApiKeyId: apiCredentialId,
+  };
+}
+
 function upsertRecord(records, key, value) {
   const index = records.findIndex((record) => record[key] === value[key]);
   if (index === -1) {
@@ -88,9 +133,10 @@ export class MemoryStorage {
 
   async upsertWalletContext(userId, patch) {
     const current = await this.getWalletContext(userId);
+    const normalizedPatch = normalizeWalletContextPatch(current, patch);
     const next = {
       ...current,
-      ...patch,
+      ...normalizedPatch,
       userId,
       updatedAt: new Date().toISOString(),
     };

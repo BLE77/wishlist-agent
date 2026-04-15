@@ -60,11 +60,16 @@ function fromProfileRow(row) {
 }
 
 function toWalletContextRow(walletContext) {
+  const walletId = walletContext.walletId || walletContext.owsWalletId;
+  const apiCredentialId = walletContext.apiCredentialId || walletContext.agentApiKeyId;
   return {
     user_id: walletContext.userId,
-    ows_wallet_id: walletContext.owsWalletId,
+    wallet_provider: walletContext.walletProvider || null,
+    wallet_id: walletId,
+    api_credential_id: apiCredentialId,
+    ows_wallet_id: walletId,
     ows_policy_id: walletContext.owsPolicyId,
-    agent_api_key_id: walletContext.agentApiKeyId,
+    agent_api_key_id: apiCredentialId,
     wallet_name: walletContext.walletName,
     agent_key_name: walletContext.agentKeyName,
     agent_token_path: walletContext.agentTokenPath,
@@ -85,6 +90,9 @@ function toWalletContextRow(walletContext) {
 function fromWalletContextRow(row) {
   return {
     userId: row.user_id,
+    walletProvider: row.wallet_provider || null,
+    walletId: row.wallet_id || row.ows_wallet_id,
+    apiCredentialId: row.api_credential_id || row.agent_api_key_id,
     owsWalletId: row.ows_wallet_id,
     owsPolicyId: row.ows_policy_id,
     agentApiKeyId: row.agent_api_key_id,
@@ -105,7 +113,9 @@ function fromWalletContextRow(row) {
   };
 }
 
-function toWishlistItemRow(item) {
+export function toWishlistItemRow(item) {
+  const walletId = item.walletId || item.owsWalletId || null;
+  const apiCredentialId = item.apiCredentialId || item.agentApiKeyId || null;
   return {
     id: item.id,
     user_id: item.userId,
@@ -138,7 +148,10 @@ function toWishlistItemRow(item) {
     fallback_country: item.fallbackCountry,
     x402_required: item.x402Required,
     mpp_required: item.mppRequired,
-    ows_wallet_id: item.owsWalletId,
+    wallet_provider: item.walletProvider || null,
+    wallet_id: walletId,
+    api_credential_id: apiCredentialId,
+    ows_wallet_id: walletId,
     treasury_asset: item.treasuryAsset,
     monitoring_enabled: item.monitoringEnabled,
     availability_status: item.availabilityStatus,
@@ -155,7 +168,7 @@ function toWishlistItemRow(item) {
   };
 }
 
-function fromWishlistItemRow(row) {
+export function fromWishlistItemRow(row) {
   return {
     id: row.id,
     userId: row.user_id,
@@ -188,7 +201,11 @@ function fromWishlistItemRow(row) {
     fallbackCountry: row.fallback_country,
     x402Required: row.x402_required,
     mppRequired: row.mpp_required,
-    owsWalletId: row.ows_wallet_id,
+    walletProvider: row.wallet_provider || null,
+    walletId: row.wallet_id || row.ows_wallet_id || null,
+    apiCredentialId: row.api_credential_id || row.agent_api_key_id || null,
+    owsWalletId: row.ows_wallet_id || row.wallet_id || null,
+    agentApiKeyId: row.agent_api_key_id || row.api_credential_id || null,
     treasuryAsset: row.treasury_asset,
     monitoringEnabled: row.monitoring_enabled,
     availabilityStatus: row.availability_status,
@@ -267,6 +284,18 @@ export class PostgresStorage {
 
     await this.query(`
       alter table if exists wallet_contexts
+        add column if not exists wallet_provider text
+    `);
+    await this.query(`
+      alter table if exists wallet_contexts
+        add column if not exists wallet_id text
+    `);
+    await this.query(`
+      alter table if exists wallet_contexts
+        add column if not exists api_credential_id text
+    `);
+    await this.query(`
+      alter table if exists wallet_contexts
         add column if not exists ows_policy_id text
     `);
     await this.query(`
@@ -304,7 +333,17 @@ export class PostgresStorage {
     `);
     await this.query(`
       update wallet_contexts
-      set ows_policy_id = coalesce(
+      set wallet_provider = coalesce(
+            wallet_provider,
+            case
+              when lower(chain_id) in ('eip155:196', 'xlayer:mainnet', 'xlayer:196', 'okb:196')
+                then 'okx'
+              else null
+            end
+          ),
+          wallet_id = coalesce(wallet_id, ows_wallet_id),
+          api_credential_id = coalesce(api_credential_id, agent_api_key_id),
+          ows_policy_id = coalesce(
             ows_policy_id,
             case
               when user_id = $1 then 'ows_policy_demo_treasury'
@@ -319,7 +358,10 @@ export class PostgresStorage {
             agent_key_name,
             regexp_replace(user_id, '[^a-zA-Z0-9._-]+', '-', 'g') || '-shopper-agent'
           )
-      where ows_policy_id is null
+      where wallet_provider is null
+         or wallet_id is null
+         or api_credential_id is null
+         or ows_policy_id is null
          or wallet_name is null
          or agent_key_name is null
     `, [this.defaultUserId]);
@@ -394,6 +436,18 @@ export class PostgresStorage {
     await this.query(`
       alter table if exists wishlist_items
         add column if not exists fallback_country text
+    `);
+    await this.query(`
+      alter table if exists wishlist_items
+        add column if not exists wallet_provider text
+    `);
+    await this.query(`
+      alter table if exists wishlist_items
+        add column if not exists wallet_id text
+    `);
+    await this.query(`
+      alter table if exists wishlist_items
+        add column if not exists api_credential_id text
     `);
     await this.query(`
       alter table if exists wishlist_items
@@ -571,13 +625,16 @@ export class PostgresStorage {
 
     const { rows } = await this.query(
       `insert into wallet_contexts (
-        user_id, ows_wallet_id, ows_policy_id, agent_api_key_id, wallet_name, agent_key_name,
-        agent_token_path, wallet_secret, wallet_secret_kind, funding_address, chain_id, treasury_asset,
-        last_known_balance, available_balance, last_synced_at, provisioned_at, created_at, updated_at
+        user_id, wallet_provider, wallet_id, api_credential_id, ows_wallet_id, ows_policy_id, agent_api_key_id,
+        wallet_name, agent_key_name, agent_token_path, wallet_secret, wallet_secret_kind, funding_address, chain_id,
+        treasury_asset, last_known_balance, available_balance, last_synced_at, provisioned_at, created_at, updated_at
       ) values (
-        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18
+        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21
       )
       on conflict (user_id) do update set
+        wallet_provider = excluded.wallet_provider,
+        wallet_id = excluded.wallet_id,
+        api_credential_id = excluded.api_credential_id,
         ows_wallet_id = excluded.ows_wallet_id,
         ows_policy_id = excluded.ows_policy_id,
         agent_api_key_id = excluded.agent_api_key_id,
@@ -596,10 +653,11 @@ export class PostgresStorage {
         updated_at = excluded.updated_at
       returning *`,
       [
-        row.user_id, row.ows_wallet_id, row.ows_policy_id, row.agent_api_key_id, row.wallet_name,
-        row.agent_key_name, row.agent_token_path, row.wallet_secret, row.wallet_secret_kind,
-        row.funding_address, row.chain_id, row.treasury_asset, row.last_known_balance,
-        row.available_balance, row.last_synced_at, row.provisioned_at, row.created_at, row.updated_at,
+        row.user_id, row.wallet_provider, row.wallet_id, row.api_credential_id, row.ows_wallet_id,
+        row.ows_policy_id, row.agent_api_key_id, row.wallet_name, row.agent_key_name, row.agent_token_path,
+        row.wallet_secret, row.wallet_secret_kind, row.funding_address, row.chain_id, row.treasury_asset,
+        row.last_known_balance, row.available_balance, row.last_synced_at, row.provisioned_at, row.created_at,
+        row.updated_at,
       ],
     );
 
@@ -633,14 +691,15 @@ export class PostgresStorage {
         desired_variant_json, selected_variant_json, funded_amount, reserved_amount, funding_goal,
         max_price, priority, auto_buy_enabled, payment_rail, payment_target_url, execution_mode,
         fallback_provider, fallback_product_type, fallback_product_id, fallback_search_query,
-        fallback_country, x402_required, mpp_required, ows_wallet_id, treasury_asset,
+        fallback_country, x402_required, mpp_required, wallet_provider, wallet_id,
+        api_credential_id, ows_wallet_id, treasury_asset,
         monitoring_enabled, availability_status, last_checked_price, last_checked_at,
         last_checked_availability, status, final_approval_required, final_approval_status,
         clarification_status, missing_fields_json, created_at, updated_at
       ) values (
         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15::jsonb,$16,$17,$18,
         $19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,
-        $39,$40,$41,$42,$43::jsonb,$44,$45
+        $39,$40,$41,$42,$43,$44,$45,$46::jsonb,$47,$48
       )`,
       [
         row.id, row.user_id, row.source_type, row.source_url, row.source_asset_url, row.merchant, row.normalized_title,
@@ -648,10 +707,11 @@ export class PostgresStorage {
         JSON.stringify(row.desired_variant_json), JSON.stringify(row.selected_variant_json), row.funded_amount, row.reserved_amount, row.funding_goal,
         row.max_price, row.priority, row.auto_buy_enabled, row.payment_rail, row.payment_target_url, row.execution_mode,
         row.fallback_provider, row.fallback_product_type, row.fallback_product_id, row.fallback_search_query,
-        row.fallback_country, row.x402_required, row.mpp_required, row.ows_wallet_id, row.treasury_asset,
-        row.monitoring_enabled, row.availability_status, row.last_checked_price, row.last_checked_at,
-        row.last_checked_availability, row.status, row.final_approval_required, row.final_approval_status,
-        row.clarification_status, JSON.stringify(row.missing_fields_json), row.created_at, row.updated_at,
+        row.fallback_country, row.x402_required, row.mpp_required, row.wallet_provider, row.wallet_id,
+        row.api_credential_id, row.ows_wallet_id, row.treasury_asset, row.monitoring_enabled, row.availability_status,
+        row.last_checked_price, row.last_checked_at, row.last_checked_availability, row.status,
+        row.final_approval_required, row.final_approval_status, row.clarification_status,
+        JSON.stringify(row.missing_fields_json), row.created_at, row.updated_at,
       ],
     );
     return next;
@@ -669,14 +729,15 @@ export class PostgresStorage {
         desired_variant_json, selected_variant_json, funded_amount, reserved_amount, funding_goal,
         max_price, priority, auto_buy_enabled, payment_rail, payment_target_url, execution_mode,
         fallback_provider, fallback_product_type, fallback_product_id, fallback_search_query,
-        fallback_country, x402_required, mpp_required, ows_wallet_id, treasury_asset,
+        fallback_country, x402_required, mpp_required, wallet_provider, wallet_id,
+        api_credential_id, ows_wallet_id, treasury_asset,
         monitoring_enabled, availability_status, last_checked_price, last_checked_at,
         last_checked_availability, status, final_approval_required, final_approval_status,
         clarification_status, missing_fields_json, created_at, updated_at
       ) values (
         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15::jsonb,$16,$17,$18,
         $19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,
-        $39,$40,$41,$42,$43::jsonb,$44,$45
+        $39,$40,$41,$42,$43,$44,$45,$46::jsonb,$47,$48
       )
       on conflict (id) do update set
         source_type = excluded.source_type,
@@ -708,6 +769,9 @@ export class PostgresStorage {
         fallback_country = excluded.fallback_country,
         x402_required = excluded.x402_required,
         mpp_required = excluded.mpp_required,
+        wallet_provider = excluded.wallet_provider,
+        wallet_id = excluded.wallet_id,
+        api_credential_id = excluded.api_credential_id,
         ows_wallet_id = excluded.ows_wallet_id,
         treasury_asset = excluded.treasury_asset,
         monitoring_enabled = excluded.monitoring_enabled,
@@ -728,10 +792,11 @@ export class PostgresStorage {
         JSON.stringify(row.desired_variant_json), JSON.stringify(row.selected_variant_json), row.funded_amount, row.reserved_amount, row.funding_goal,
         row.max_price, row.priority, row.auto_buy_enabled, row.payment_rail, row.payment_target_url, row.execution_mode,
         row.fallback_provider, row.fallback_product_type, row.fallback_product_id, row.fallback_search_query,
-        row.fallback_country, row.x402_required, row.mpp_required, row.ows_wallet_id, row.treasury_asset,
-        row.monitoring_enabled, row.availability_status, row.last_checked_price, row.last_checked_at,
-        row.last_checked_availability, row.status, row.final_approval_required, row.final_approval_status,
-        row.clarification_status, JSON.stringify(row.missing_fields_json), row.created_at, row.updated_at,
+        row.fallback_country, row.x402_required, row.mpp_required, row.wallet_provider, row.wallet_id,
+        row.api_credential_id, row.ows_wallet_id, row.treasury_asset, row.monitoring_enabled, row.availability_status,
+        row.last_checked_price, row.last_checked_at, row.last_checked_availability, row.status,
+        row.final_approval_required, row.final_approval_status, row.clarification_status,
+        JSON.stringify(row.missing_fields_json), row.created_at, row.updated_at,
       ],
     );
     return fromWishlistItemRow(rows[0]);

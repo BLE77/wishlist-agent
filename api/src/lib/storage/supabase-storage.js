@@ -56,11 +56,16 @@ function fromProfileRow(row) {
 }
 
 function toWalletContextRow(walletContext) {
+  const walletId = walletContext.walletId || walletContext.owsWalletId;
+  const apiCredentialId = walletContext.apiCredentialId || walletContext.agentApiKeyId;
   return {
     user_id: walletContext.userId,
-    ows_wallet_id: walletContext.owsWalletId,
+    wallet_provider: walletContext.walletProvider || null,
+    wallet_id: walletId,
+    api_credential_id: apiCredentialId,
+    ows_wallet_id: walletId,
     ows_policy_id: walletContext.owsPolicyId,
-    agent_api_key_id: walletContext.agentApiKeyId,
+    agent_api_key_id: apiCredentialId,
     wallet_name: walletContext.walletName,
     agent_key_name: walletContext.agentKeyName,
     agent_token_path: walletContext.agentTokenPath,
@@ -81,6 +86,9 @@ function toWalletContextRow(walletContext) {
 function fromWalletContextRow(row) {
   return {
     userId: row.user_id,
+    walletProvider: row.wallet_provider || null,
+    walletId: row.wallet_id || row.ows_wallet_id,
+    apiCredentialId: row.api_credential_id || row.agent_api_key_id,
     owsWalletId: row.ows_wallet_id,
     owsPolicyId: row.ows_policy_id,
     agentApiKeyId: row.agent_api_key_id,
@@ -101,7 +109,9 @@ function fromWalletContextRow(row) {
   };
 }
 
-function toWishlistItemRow(item) {
+export function toWishlistItemRow(item) {
+  const walletId = item.walletId || item.owsWalletId || null;
+  const apiCredentialId = item.apiCredentialId || item.agentApiKeyId || null;
   return {
     id: item.id,
     user_id: item.userId,
@@ -134,7 +144,10 @@ function toWishlistItemRow(item) {
     fallback_country: item.fallbackCountry,
     x402_required: item.x402Required,
     mpp_required: item.mppRequired,
-    ows_wallet_id: item.owsWalletId,
+    wallet_provider: item.walletProvider || null,
+    wallet_id: walletId,
+    api_credential_id: apiCredentialId,
+    ows_wallet_id: walletId,
     treasury_asset: item.treasuryAsset,
     monitoring_enabled: item.monitoringEnabled,
     availability_status: item.availabilityStatus,
@@ -151,7 +164,7 @@ function toWishlistItemRow(item) {
   };
 }
 
-function fromWishlistItemRow(row) {
+export function fromWishlistItemRow(row) {
   return {
     id: row.id,
     userId: row.user_id,
@@ -184,7 +197,11 @@ function fromWishlistItemRow(row) {
     fallbackCountry: row.fallback_country,
     x402Required: row.x402_required,
     mppRequired: row.mpp_required,
-    owsWalletId: row.ows_wallet_id,
+    walletProvider: row.wallet_provider || null,
+    walletId: row.wallet_id || row.ows_wallet_id || null,
+    apiCredentialId: row.api_credential_id || row.agent_api_key_id || null,
+    owsWalletId: row.ows_wallet_id || row.wallet_id || null,
+    agentApiKeyId: row.agent_api_key_id || row.api_credential_id || null,
     treasuryAsset: row.treasury_asset,
     monitoringEnabled: row.monitoring_enabled,
     availabilityStatus: row.availability_status,

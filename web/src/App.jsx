@@ -1,20 +1,41 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import './App.css';
 
-const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:8787').replace(/\/$/, '');
+function resolveApiBase() {
+  const configured = String(import.meta.env.VITE_API_URL || '').trim();
+  if (configured) return configured.replace(/\/$/, '');
+
+  if (typeof window !== 'undefined') {
+    const { hostname, origin } = window.location;
+    if (hostname === 'localhost' || hostname === '127.0.0.1') {
+      return 'http://localhost:8787';
+    }
+
+    if (hostname.endsWith('.railway.app')) {
+      return origin.replace(/\/$/, '');
+    }
+
+    return null;
+  }
+
+  return 'http://localhost:8787';
+}
+
+const API_BASE = resolveApiBase();
 const LOCAL_SCREENSHOT_ITEMS_KEY = 'wishlist-agent-local-screenshot-items';
 const USER_ID_STORAGE_KEY = 'wishlist-agent-user-id';
 const SESSION_TOKEN_STORAGE_KEY = 'wishlist-agent-session-token';
 
 const DEFAULT_FORM = {
   sourceUrl: '',
+  productType: 'physical',
   fundingGoal: 88,
   maxPrice: 90,
   size: '34',
   color: 'Blue',
   variantNote: '',
   priority: 1,
-  executionMode: 'x402_direct',
+  executionMode: 'browser_checkout',
   paymentTargetUrl: '',
   fallbackProductId: '',
   fallbackRecipientId: '',
@@ -31,7 +52,7 @@ const DEFAULT_PROFILE = {
   jeansSize: '34',
   shirtSize: 'L',
   shoeSize: '11',
-  walletMode: 'OWS',
+  walletMode: 'OKX',
   treasuryAsset: 'USDC',
   purchaseMode: 'priority_queue',
   focusItemId: null,
@@ -44,6 +65,12 @@ const DEFAULT_PROFILE = {
   surpriseModeEnabled: false,
   shareSlug: 'wishlist-agent',
 };
+
+function normalizeWalletMode(value = '') {
+  const normalized = String(value || '').trim().toUpperCase();
+  if (!normalized) return DEFAULT_PROFILE.walletMode;
+  return normalized === 'OKX' || normalized === 'OWS' ? normalized : DEFAULT_PROFILE.walletMode;
+}
 
 function normalizeProfile(profile = {}) {
   const notificationPreferences = profile.notificationPreferences || {};
@@ -62,6 +89,8 @@ function normalizeProfile(profile = {}) {
     authWalletAddress: profile.authWalletAddress || profile.auth_wallet_address || '',
     purchaseMode: profile.purchaseMode || profile.purchase_mode || 'priority_queue',
     focusItemId: profile.focusItemId ?? profile.focus_item_id ?? null,
+    walletMode: normalizeWalletMode(profile.walletMode || profile.wallet_mode || DEFAULT_PROFILE.walletMode),
+    treasuryAsset: profile.treasuryAsset || profile.treasury_asset || DEFAULT_PROFILE.treasuryAsset,
     notificationsEnabled: profile.notificationsEnabled
       ?? profile.notifications_enabled
       ?? notificationPreferences.enabled
@@ -218,6 +247,18 @@ function getNotificationChannelLabel(channel = '') {
   return 'In-app';
 }
 
+function getChainDisplayLabel(chainId = '') {
+  const normalized = String(chainId || '').trim().toLowerCase();
+
+  if (!normalized) return 'configured network';
+  if (normalized === 'xlayer' || normalized === 'okb' || normalized === 'okx' || normalized === 'eip155:196') return 'X Layer';
+  if (normalized === 'base' || normalized === 'base:mainnet' || normalized === 'eip155:8453') return 'Base';
+  if (normalized.startsWith('xrpl:')) return 'XRPL';
+  if (normalized.startsWith('solana:')) return 'Solana';
+  if (normalized.startsWith('eip155:')) return 'EVM network';
+  return chainId || 'configured network';
+}
+
 function hasInjectedWallet() {
   return typeof window !== 'undefined' && typeof window.ethereum?.request === 'function';
 }
@@ -233,6 +274,9 @@ function getExecutionMode(item = {}) {
   }
 
   if (item.paymentRail === 'manual') return 'manual_checkout_required';
+  if ((item.paymentRail === 'mpp' || item.paymentRail === 'browser') && item.fallbackProductType === 'prepaid_card' && item.sourceUrl) {
+    return 'browser_checkout';
+  }
   if (item.paymentRail === 'mpp' && item.fallbackProductType === 'prepaid_card') return 'prepaid_card_fallback';
   if (item.paymentRail === 'mpp' && item.fallbackProductType === 'venmo') return 'venmo_payout_fallback';
   if (item.paymentRail === 'mpp' && item.fallbackProductType === 'paypal') return 'paypal_payout_fallback';
@@ -249,8 +293,15 @@ function getExecutionModeCopy(item = {}) {
     return {
       label: 'x402 spend',
       detail: item.paymentTargetUrl
-        ? 'Live x402 target attached. The worker can attempt machine-payable spend after approval.'
+        ? 'Live x402 target attached. The worker can attempt machine-payable spend on X Layer or another supported EVM network after approval.'
         : 'x402 is the intended spend rail, but the target URL is still missing.',
+    };
+  }
+
+  if (mode === 'browser_checkout') {
+    return {
+      label: 'Autonomous browser checkout',
+      detail: 'The worker can procure a prepaid card on X Layer, open the merchant site, and attempt a full browser checkout on supported stores.',
     };
   }
 
@@ -264,28 +315,28 @@ function getExecutionModeCopy(item = {}) {
   if (mode === 'prepaid_card_fallback') {
     return {
       label: 'Laso prepaid fallback',
-      detail: 'The worker can procure a prepaid card through Laso when the treasury runs on a supported x402 network.',
+      detail: 'The worker can procure a prepaid card through Laso when the treasury runs on X Layer or another supported x402 network.',
     };
   }
 
   if (mode === 'venmo_payout_fallback') {
     return {
       label: 'Laso Venmo payout',
-      detail: 'The worker can queue a Venmo payout through Laso when the treasury runs on a supported x402 network.',
+      detail: 'The worker can queue a Venmo payout through Laso when the treasury runs on X Layer or another supported x402 network.',
     };
   }
 
   if (mode === 'paypal_payout_fallback') {
     return {
       label: 'Laso PayPal payout',
-      detail: 'The worker can queue a PayPal payout through Laso when the treasury runs on a supported x402 network.',
+      detail: 'The worker can queue a PayPal payout through Laso when the treasury runs on X Layer or another supported x402 network.',
     };
   }
 
   if (mode === 'gift_card_fallback' || paymentRail === 'mpp' || paymentRail === 'gift_card') {
     return {
       label: 'Laso gift-card fallback',
-      detail: 'The worker can procure a merchant gift card through Laso when x402 checkout is not available.',
+      detail: 'The worker can procure a merchant gift card through Laso when x402 checkout is not available on X Layer or another supported network.',
     };
   }
 
@@ -404,7 +455,7 @@ function getExecutionStateCopy(item = {}) {
   if (state === 'blocked_unsupported_network') {
     return {
       label: 'Unsupported spend network',
-      detail: 'This item needs a supported execution network such as Base/USDC before the worker can use x402 or the Laso fallback path.',
+      detail: 'This item needs the X Layer treasury rail before the worker can use x402 or the fallback path.',
     };
   }
 
@@ -614,9 +665,32 @@ function deriveFallbackSearchQuery(preview = {}) {
   return title || '';
 }
 
+function resolvePreviewExecutionMode(preview = {}, current = {}) {
+  if (preview.paymentTargetUrl) return 'x402_direct';
+
+  if (preview.productType !== 'digital' && preview.sourceUrl) {
+    return 'browser_checkout';
+  }
+
+  const fallbackQuery = String(
+    current.fallbackSearchQuery
+    || preview.fallbackSearchQuery
+    || deriveFallbackSearchQuery(preview),
+  ).trim();
+
+  return fallbackQuery ? 'gift_card_fallback' : 'manual_checkout_required';
+}
+
 function buildExecutionPayload(form) {
-  const executionMode = form.executionMode || 'x402_direct';
+  const fallbackSearchQuery = String(form.fallbackSearchQuery || '').trim();
+  const executionMode = form.executionMode
+    || (String(form.paymentTargetUrl || '').trim()
+      ? 'x402_direct'
+      : (form.sourceUrl && form.productType !== 'digital'
+        ? 'browser_checkout'
+        : (fallbackSearchQuery ? 'gift_card_fallback' : 'manual_checkout_required')));
   const usesLaso = [
+    'browser_checkout',
     'gift_card_fallback',
     'prepaid_card_fallback',
     'venmo_payout_fallback',
@@ -633,7 +707,9 @@ function buildExecutionPayload(form) {
         : 'mpp',
     paymentTargetUrl: executionMode === 'x402_direct' ? String(form.paymentTargetUrl || '').trim() : '',
     fallbackProvider: usesLaso ? 'laso' : null,
-    fallbackProductType: executionMode === 'gift_card_fallback'
+    fallbackProductType: executionMode === 'browser_checkout'
+      ? 'prepaid_card'
+      : executionMode === 'gift_card_fallback'
       ? 'gift_card'
       : executionMode === 'prepaid_card_fallback'
         ? 'prepaid_card'
@@ -648,7 +724,7 @@ function buildExecutionPayload(form) {
         ? String(form.fallbackProductId || '').trim()
         : null,
     fallbackSearchQuery: executionMode === 'gift_card_fallback'
-      ? String(form.fallbackSearchQuery || '').trim()
+      ? fallbackSearchQuery
       : null,
     fallbackCountry: usesLaso ? String(form.fallbackCountry || 'US').trim().toUpperCase() : null,
   };
@@ -657,6 +733,7 @@ function buildExecutionPayload(form) {
 function getSpendRailCopy(treasuryContext, treasuryIntegration = null) {
   const executionState = treasuryIntegration?.executionState || null;
   const chainId = String(treasuryContext?.chainId || '').toLowerCase();
+  const chainLabel = getChainDisplayLabel(chainId);
 
   if (executionState === 'provisioning_pending') {
     return {
@@ -668,14 +745,21 @@ function getSpendRailCopy(treasuryContext, treasuryIntegration = null) {
   if (executionState === 'blocked_unsupported_network') {
     return {
       label: 'Treasury live, x402 blocked',
-      detail: 'This treasury rail works for funding and policy, but live x402 spend still needs a supported execution network.',
+      detail: 'This treasury rail works for funding and policy, but live x402 spend is armed around the X Layer execution path for this build.',
+    };
+  }
+
+  if (executionState === 'worker_session_pending') {
+    return {
+      label: 'Worker session pending',
+      detail: 'The treasury exists, but the worker still needs a live OnchainOS session before autonomous spend is armed.',
     };
   }
 
   if (executionState === 'compatible_requires_item_target' || executionState === 'compatible_but_adapter_stubbed') {
     return {
       label: 'x402-compatible network',
-      detail: 'This treasury network can support live x402 spend. Add an x402 payment target URL on the item before the worker can execute it.',
+      detail: `This treasury network can support live x402 spend on ${chainLabel}. Add an x402 payment target URL on the item before the worker can execute it.`,
     };
   }
 
@@ -689,14 +773,14 @@ function getSpendRailCopy(treasuryContext, treasuryIntegration = null) {
   if (chainId.startsWith('xrpl:')) {
     return {
       label: 'Treasury live, x402 blocked',
-      detail: 'RLUSD on XRPL works as the treasury in this phase, but live x402 spend still needs a supported execution network.',
+      detail: 'This treasury network is outside the current live x402 execution scope.',
     };
   }
 
-  if (chainId.startsWith('eip155:') || chainId.startsWith('base:') || chainId.startsWith('solana:') || chainId.startsWith('aptos:') || chainId.startsWith('stellar:')) {
+  if (chainId === 'eip155:196' || chainId.startsWith('xlayer:') || chainId === 'eip155:8453' || chainId.startsWith('base:')) {
     return {
       label: 'x402-compatible network',
-      detail: 'This treasury network can support live x402 spend. Add an x402 payment target URL on the item before the worker can execute it.',
+      detail: `This treasury network can support live x402 spend on ${chainLabel}. Add an x402 payment target URL on the item before the worker can execute it.`,
     };
   }
 
@@ -713,6 +797,7 @@ function getTreasuryActionSteps({
 }) {
   const treasuryAsset = treasuryContext?.treasuryAsset || 'crypto';
   const chainId = treasuryContext?.chainId || 'the configured network';
+  const chainLabel = getChainDisplayLabel(chainId);
   const executionState = treasuryIntegration?.executionState || null;
 
   if (!treasuryContext?.fundingAddress) {
@@ -725,9 +810,17 @@ function getTreasuryActionSteps({
 
   if (executionState === 'blocked_unsupported_network') {
     return [
-      'Switch the treasury to USDC on Base so the live spend path is on a supported execution network.',
-      'Fund the new Base treasury address with real USDC.',
+      'Switch the treasury to USDC on X Layer so the live spend path is on a supported execution network.',
+      'Fund the new X Layer treasury address with real USDC.',
       'Reconcile the deposit, then approve and execute the item again.',
+    ];
+  }
+
+  if (executionState === 'worker_session_pending') {
+    return [
+      'Keep the current treasury address and funding rail; the wallet context is already there.',
+      'Finish the worker-side OnchainOS login so the managed shopper can actually sign spend requests.',
+      'Once the worker session is live, re-run execution and the existing treasury balance can be used.',
     ];
   }
 
@@ -737,14 +830,14 @@ function getTreasuryActionSteps({
       : 'The queue is ready to react once funds land and the item has a direct target or fallback configured.';
 
     return [
-      `Send real ${treasuryAsset} on ${chainId} to the treasury address shown here.`,
+      `Send real ${treasuryAsset} on ${chainLabel} to the treasury address shown here.`,
       'Use “Reconcile treasury deposit” after the transfer confirms so the live balance snapshot updates immediately.',
       waitingMessage,
     ];
   }
 
   return [
-    `Fund the treasury with ${treasuryAsset} on ${chainId}.`,
+    `Fund the treasury with ${treasuryAsset} on ${chainLabel}.`,
     'Reconcile the deposit so the worker sees the balance that actually landed.',
     'Approve the final cart and re-run execution when the item is ready.',
   ];
@@ -800,7 +893,7 @@ function TreasuryDepositCard({
           </div>
           <div className="summary-chip">
             <span>Network</span>
-            <strong>{chainId}</strong>
+            <strong>{getChainDisplayLabel(chainId)}</strong>
           </div>
         </div>
         <div className="deposit-status">
@@ -840,7 +933,7 @@ function TreasuryDepositCard({
               onClick={onSwitchToSupportedTreasury}
               disabled={switchingTreasury}
             >
-              {switchingTreasury ? 'Switching treasury...' : 'Switch to USDC / Base'}
+              {switchingTreasury ? 'Switching treasury...' : 'Switch to USDC / X Layer'}
             </button>
           )}
           <p className="helper-copy">
@@ -1021,6 +1114,10 @@ function PublicWishlistView({ profile, items, shareSlug, onFund, busyAction, sha
 }
 
 async function request(path, options = {}, { includeUser = true } = {}) {
+  if (!API_BASE) {
+    throw new Error('VITE_API_URL is required for this web deployment.');
+  }
+
   const headers = new Headers(options.headers || {});
   if (!headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
@@ -1248,7 +1345,7 @@ export default function App() {
 
   async function handleWalletLogin(pendingSubmission = null) {
     if (!hasInjectedWallet()) {
-      setError('Install or unlock an injected Base-compatible wallet to sign in.');
+      setError('Install or unlock an injected OKX-compatible wallet to sign in.');
       return;
     }
 
@@ -1397,7 +1494,7 @@ export default function App() {
   }
 
   async function handlePreview(event) {
-    event.preventDefault();
+    event?.preventDefault?.();
     setError('');
     setBusyAction('preview');
 
@@ -1442,15 +1539,31 @@ export default function App() {
       );
 
       setPreview(previewData);
-      setForm((current) => ({
-        ...current,
-        size: previewData.detectedSize || current.size || profile.jeansSize,
-        color: previewData.detectedColor || current.color || 'Blue',
-        fundingGoal: previewData.currentPrice ?? current.fundingGoal,
-        maxPrice: previewData.currentPrice ?? current.maxPrice,
-        paymentTargetUrl: previewData.paymentTargetUrl || current.paymentTargetUrl || '',
-        fallbackSearchQuery: current.fallbackSearchQuery || deriveFallbackSearchQuery(previewData),
-      }));
+      setForm((current) => {
+        const nextFallbackSearchQuery = String(
+          current.fallbackSearchQuery
+          || previewData.fallbackSearchQuery
+          || deriveFallbackSearchQuery(previewData),
+        ).trim();
+
+        return {
+          ...current,
+          size: previewData.detectedSize || current.size || profile.jeansSize,
+          color: previewData.detectedColor || current.color || 'Blue',
+          fundingGoal: previewData.currentPrice ?? current.fundingGoal,
+          maxPrice: previewData.currentPrice ?? current.maxPrice,
+          productType: previewData.productType || current.productType || 'physical',
+          executionMode: resolvePreviewExecutionMode(
+            {
+              ...previewData,
+              fallbackSearchQuery: nextFallbackSearchQuery,
+            },
+            current,
+          ),
+          paymentTargetUrl: previewData.paymentTargetUrl || '',
+          fallbackSearchQuery: nextFallbackSearchQuery,
+        };
+      });
     } catch (err) {
       setError(err.message);
     } finally {
@@ -1469,7 +1582,7 @@ export default function App() {
 
       if (!hasSession) {
         setPendingWalletSave(submission);
-        setShareMessage('Preview looks good. Connect a Base wallet now to save the first item and open the private dashboard.');
+        setShareMessage('Preview looks good. Connect your OKX wallet now to save the first item and open the private dashboard.');
         await handleWalletLogin(submission);
         return;
       }
@@ -1714,8 +1827,8 @@ export default function App() {
       const nextFundingAddress = response?.walletContext?.fundingAddress || null;
       setShareMessage(
         nextFundingAddress
-          ? `Treasury switched to USDC on Base. Fund ${formatTreasuryAddress(nextFundingAddress)} with real USDC, then reconcile the deposit.`
-          : 'Treasury is switching to USDC on Base so live x402-compatible execution can be armed.',
+          ? `Treasury switched to USDC on X Layer. Fund ${formatTreasuryAddress(nextFundingAddress)} with real USDC, then reconcile the deposit.`
+          : 'Treasury is switching to USDC on X Layer so live x402-compatible execution can be armed.',
       );
       await load();
     } catch (err) {
@@ -1748,31 +1861,33 @@ export default function App() {
     const confirmLabel = busyAction === 'wallet-auth'
       ? 'Connecting wallet...'
       : saveRequiresWallet
-        ? 'Connect wallet to save wishlist'
+        ? 'Connect wallet to save'
         : clarificationQuestions.length > 0
-          ? 'Save with clarifications'
-          : 'Confirm + add to queue';
+          ? 'Save to WANT!'
+          : guestMode
+            ? 'Save to WANT!'
+            : 'Save item';
 
     return (
       <section ref={importPanelRef} className="panel">
         <div className="panel-heading">
           <div>
-            <p className="section-kicker">{guestMode ? 'Start here' : 'Import flow'}</p>
-            <h2>{guestMode ? 'Paste link to get started' : 'Preview, then confirm'}</h2>
+            <p className="section-kicker">{guestMode ? 'Paste to start' : 'Add an item'}</p>
+            <h2>{guestMode ? 'Drop in the first thing you want' : 'Preview the item, then save it'}</h2>
           </div>
           <p className="subtle-copy">
             {guestMode
-              ? 'Paste the first product link now. Preview the item, answer the size and color questions, and only then connect a wallet to save the wishlist.'
-              : 'Preview the item, then confirm the budget and variant before saving it to the queue.'}
+              ? 'Paste one real product link. We will turn it into a clean preview, ask only what is missing, and leave wallet sign-in until the save step.'
+              : 'Start from a real product link, check the details that matter, and save the item when it looks right.'}
           </p>
         </div>
         <form className="stack" onSubmit={preview ? handleConfirmImport : handlePreview}>
           <div className="intake-header">
             <div>
-              <strong>{guestMode ? 'Paste link to get started' : 'Start with a product link'}</strong>
+              <strong>{guestMode ? 'Paste a product link' : 'Start with a product link'}</strong>
               <p className="helper-copy">
                 {guestMode
-                  ? 'The landing page is live intake now. You do not need to sign in before the first preview.'
+                  ? 'Use the real product page when you have it. The first preview works before login.'
                   : 'Start from a real product link whenever you can. Screenshot intake stays available as a fallback when the listing URL is missing.'}
               </p>
             </div>
@@ -1801,8 +1916,8 @@ export default function App() {
           {guestMode && (
             <div className="inline-note">
               {pendingWalletSave
-                ? 'Your first item is ready. Sign with Base now to save the wishlist and open the private dashboard.'
-                : 'No login yet. Paste the first link, preview the item, and connect a wallet only when you are ready to save it.'}
+                ? 'Your first item is ready. Connect your wallet now to save it and open your private dashboard.'
+                : 'No sign-in wall here. Paste the link, preview it, and connect your wallet only when you want to save it.'}
             </div>
           )}
 
@@ -1867,7 +1982,7 @@ export default function App() {
                   </div>
                   <h3>{preview.normalizedTitle || preview.title || 'Untitled item'}</h3>
                   <p>
-                    Preview ready. Detected size {preview.detectedSize || profile.jeansSize}, detected color {preview.detectedColor || 'Blue'}.
+                    Preview ready. We pulled the title, merchant, and current price. Check the size, color, and budget that matter before saving it.
                   </p>
                   {preview.assistantNotes && (
                     <p>{preview.assistantNotes}</p>
@@ -1877,7 +1992,7 @@ export default function App() {
 
               {saveRequiresWallet && (
                 <div className="inline-note">
-                  This is still just a preview. You will sign with Base after you confirm the item details and choose how the agent should buy it.
+                  This is still just a preview. Connect your wallet only after you confirm the item details and choose to save it.
                 </div>
               )}
 
@@ -1885,10 +2000,9 @@ export default function App() {
                 <div className="clarification-panel">
                   <div className="panel-heading">
                     <div>
-                      <p className="section-kicker">Assistant follow-up</p>
-                      <h3>A few quick clarifications</h3>
+                      <h3>A few quick questions</h3>
                     </div>
-                    <p className="subtle-copy">I only need the fields that were unclear or missing.</p>
+                    <p className="subtle-copy">Only answer the details that matter for this item.</p>
                   </div>
                   <div className="clarification-list">
                     {clarificationQuestions.map((question) => (
@@ -1925,140 +2039,21 @@ export default function App() {
 
               <div className="row">
                 <label>
-                  Target reserve
+                  Budget
                   <input
                     type="number"
                     value={form.fundingGoal}
-                    onChange={(event) => setForm({ ...form, fundingGoal: Number(event.target.value) })}
+                    onChange={(event) => {
+                      const nextBudget = Number(event.target.value);
+                      setForm({ ...form, fundingGoal: nextBudget, maxPrice: nextBudget });
+                    }}
                   />
                 </label>
                 <label>
-                  Max price
-                  <input
-                    type="number"
-                    value={form.maxPrice}
-                    onChange={(event) => setForm({ ...form, maxPrice: Number(event.target.value) })}
-                  />
+                  Merchant
+                  <input value={preview.merchant || ''} readOnly />
                 </label>
               </div>
-
-              <div className="row">
-                <label>
-                  Priority
-                  <input
-                    type="number"
-                    min="1"
-                    value={form.priority}
-                    onChange={(event) => setForm({ ...form, priority: Number(event.target.value) })}
-                  />
-                </label>
-                <label>
-                  Execution route
-                  <select value={form.executionMode} onChange={(event) => setForm({ ...form, executionMode: event.target.value })}>
-                    <option value="x402_direct">x402 direct</option>
-                    <option value="gift_card_fallback">Laso gift-card fallback</option>
-                    <option value="prepaid_card_fallback">Laso prepaid fallback</option>
-                    <option value="venmo_payout_fallback">Laso Venmo payout</option>
-                    <option value="paypal_payout_fallback">Laso PayPal payout</option>
-                    <option value="manual_checkout_required">Manual checkout</option>
-                  </select>
-                </label>
-              </div>
-
-              {form.executionMode === 'x402_direct' && (
-                <label>
-                  x402 payment target URL
-                  <input
-                    placeholder="https://merchant.example/x402/checkout/session"
-                    value={form.paymentTargetUrl}
-                    onChange={(event) => setForm({ ...form, paymentTargetUrl: event.target.value })}
-                  />
-                  <span className="helper-copy">
-                    Optional advanced field. Add the exact x402 endpoint when this item has a machine-payable checkout target.
-                    If you pick gift-card fallback or manual checkout, the worker will not use x402.
-                  </span>
-                </label>
-              )}
-
-              {form.executionMode === 'gift_card_fallback' && (
-                <>
-                  <label>
-                    Laso gift-card search query
-                    <input
-                      placeholder="nintendo, amazon, uber"
-                      value={form.fallbackSearchQuery}
-                      onChange={(event) => setForm({ ...form, fallbackSearchQuery: event.target.value })}
-                    />
-                    <span className="helper-copy">
-                      Use the brand or merchant name. If multiple Laso cards match, the worker will pause and ask for a specific product id instead of guessing.
-                    </span>
-                  </label>
-                  <div className="row">
-                    <label>
-                      Optional Laso product id
-                      <input
-                        placeholder="nintendo-eshop-for-us-account-sa"
-                        value={form.fallbackProductId}
-                        onChange={(event) => setForm({ ...form, fallbackProductId: event.target.value })}
-                      />
-                    </label>
-                    <label>
-                      Country
-                      <input
-                        maxLength="2"
-                        placeholder="US"
-                        value={form.fallbackCountry}
-                        onChange={(event) => setForm({ ...form, fallbackCountry: event.target.value.toUpperCase() })}
-                      />
-                    </label>
-                  </div>
-                </>
-              )}
-
-              {form.executionMode === 'prepaid_card_fallback' && (
-                <div className="row">
-                  <label>
-                    Country
-                    <input
-                      maxLength="2"
-                      placeholder="US"
-                      value={form.fallbackCountry}
-                      onChange={(event) => setForm({ ...form, fallbackCountry: event.target.value.toUpperCase() })}
-                    />
-                    <span className="helper-copy">
-                      Laso prepaid cards are U.S.-only today. The worker will procure the card but not pretend the merchant checkout itself is complete.
-                    </span>
-                  </label>
-                </div>
-              )}
-
-              {form.executionMode === 'venmo_payout_fallback' && (
-                <label>
-                  Venmo recipient phone number
-                  <input
-                    placeholder="5551234567"
-                    value={form.fallbackRecipientId}
-                    onChange={(event) => setForm({ ...form, fallbackRecipientId: event.target.value.replace(/[^0-9]/g, '').slice(0, 10) })}
-                  />
-                  <span className="helper-copy">
-                    Laso queues Venmo payouts with a 10-digit U.S. phone number. The worker will not guess this recipient.
-                  </span>
-                </label>
-              )}
-
-              {form.executionMode === 'paypal_payout_fallback' && (
-                <label>
-                  PayPal recipient email
-                  <input
-                    placeholder="buyer@example.com"
-                    value={form.fallbackRecipientId}
-                    onChange={(event) => setForm({ ...form, fallbackRecipientId: event.target.value })}
-                  />
-                  <span className="helper-copy">
-                    Laso queues PayPal payouts to the exact email address you provide.
-                  </span>
-                </label>
-              )}
 
               <div className="button-row">
                 <button type="submit" disabled={busyAction === 'import' || busyAction === 'wallet-auth'}>
@@ -2075,7 +2070,7 @@ export default function App() {
     );
   }
 
-  if (!profile) return <div className="shell"><p>Loading Wishlist Agent...</p></div>;
+  if (!profile) return <div className="shell"><p>Loading WANT!...</p></div>;
 
   if (routeState.isPublic) {
     return (
@@ -2093,30 +2088,89 @@ export default function App() {
   }
 
   if (authRequired) {
+    const walletCtaLabel = busyAction === 'wallet-auth'
+      ? 'Connecting wallet...'
+      : walletConnected
+        ? 'Reconnect OKX wallet'
+        : 'Connect OKX wallet';
+
     return (
-      <div className="shell shell-auth">
-        <section className="landing-strip">
-          <div className="hero-copy">
-            <p className="eyebrow">WANT!</p>
+      <div className="shell shell-auth shell-auth-landing">
+        <nav className="landing-nav">
+          <div className="brand-lockup">
+            <span className="brand-kicker">Personal shopper</span>
+            <strong>WANT!</strong>
+          </div>
+          <div className="landing-nav-links">
+            <a className="nav-link-anchor" href={buildShareUrl(profile?.shareSlug || DEFAULT_PROFILE.shareSlug)}>Gift page</a>
+          </div>
+          <div className="landing-nav-actions">
+            <button type="button" className="nav-link-button nav-link-button-quiet" onClick={handleJumpToImport}>Paste link</button>
+            <button type="button" className="nav-signin" onClick={() => handleWalletLogin()} disabled={busyAction === 'wallet-auth'}>
+              {walletCtaLabel}
+            </button>
+          </div>
+        </nav>
+
+        <section className="hero hero-auth landing-hero">
+          <div className="hero-copy hero-copy-auth landing-copy">
+            <p className="section-kicker">Crypto personal shopper</p>
             <h1>Paste what you WANT!</h1>
+            <p className="auth-display">Paste first. Wallet later.</p>
             <p className="lede">
-              Start with the first product link. Preview the item, answer the fit questions, and connect a Base wallet only when you are ready to save the wishlist.
+              Start with one real product link. WANT! pulls the title, price, and merchant, asks only the missing details, and waits for wallet sign-in until you decide to save the item.
             </p>
-            <div className="hero-actions">
-              <button type="button" onClick={handleJumpToImport}>Paste link to get started</button>
-              <a className="gift-link secondary-link" href={buildShareUrl(profile.shareSlug)}>
+            <form className="hero-paste-row" onSubmit={handlePreview}>
+              <input
+                className="hero-paste-input"
+                placeholder="Paste a product link"
+                value={form.sourceUrl}
+                onChange={(event) => handleSourceUrlChange(event.target.value)}
+              />
+              <button type="submit" disabled={!form.sourceUrl || busyAction === 'preview'}>
+                {busyAction === 'preview' ? 'Loading...' : 'Preview item'}
+              </button>
+            </form>
+            <div className="hero-actions landing-actions">
+              <button type="button" className="secondary" onClick={() => handleWalletLogin()} disabled={busyAction === 'wallet-auth'}>
+                {walletCtaLabel}
+              </button>
+              <a className="gift-link secondary-link" href={buildShareUrl(profile?.shareSlug || DEFAULT_PROFILE.shareSlug)}>
                 View gift page
               </a>
             </div>
-            <p className="helper-copy">
-              Base is only your sign-in. The treasury wallet stays separate and managed by OWS behind the dashboard.
+            <p className="auth-inline-note">
+              Your wallet is only for identity. Sign in with OKX whenever you want to save the first item. The shopper wallet and payment rails stay behind the scenes.
             </p>
           </div>
+          <aside className="hero-card landing-note-card">
+            <p className="section-kicker">What WANT! does</p>
+            <h2>The AI cleans up the item before you ever log in.</h2>
+            <div className="landing-note-list">
+              <div className="landing-note-item">
+                <strong>Pull the basics</strong>
+                <p>Title, merchant, image, and live price come in from the link first.</p>
+              </div>
+              <div className="landing-note-item">
+                <strong>Ask only what is missing</strong>
+                <p>Usually size, color, or the budget ceiling. Nothing extra.</p>
+              </div>
+              <div className="landing-note-item">
+                <strong>Save when you are ready</strong>
+                <p>The wallet step only happens when you decide this item belongs on your list.</p>
+              </div>
+            </div>
+            <p className="landing-note-foot">The gift page can still stay public for anyone funding the list.</p>
+          </aside>
         </section>
 
         {error && <div className="error-banner">{error}</div>}
 
         {renderImportPanel({ guestMode: true })}
+
+        <footer className="landing-footer">
+          <div className="landing-footer-links"><span>Support</span><span>Privacy</span><span>Terms</span></div>
+        </footer>
       </div>
     );
   }
@@ -2126,9 +2180,9 @@ export default function App() {
       <section className="landing-strip landing-strip-owner">
         <div className="hero-copy">
           <p className="eyebrow">Owner dashboard</p>
-          <h1>Paste a link. Fund one treasury. Approve the cart.</h1>
+          <h1>Everything behind your WANT! list.</h1>
           <p className="lede">
-            Save the product you want, let the shopper prepare the route, and keep the final approval in your hands before money moves.
+            Save the items you want, review what the shopper found, and approve the final buy when it is ready.
           </p>
           <div className="hero-actions">
             <button type="button" onClick={handleJumpToImport}>WANT!</button>
@@ -2137,35 +2191,25 @@ export default function App() {
             </a>
           </div>
         </div>
-        <div className="landing-grid landing-grid-owner">
-          <article className="info-card">
-            <span className="info-step">01</span>
-            <h3>Links first</h3>
-            <p>Start from a real product link so the assistant can preview the item, price, and merchant before it is confirmed.</p>
-          </article>
-          <article className="info-card">
-            <span className="info-step">02</span>
-            <h3>Owner view</h3>
-            <p>Pick priority queue or single-item focus, confirm items, and control how the shopper agent moves through the wishlist.</p>
-          </article>
-          <article className="info-card">
-            <span className="info-step">03</span>
-            <h3>Public view</h3>
-            <p>Share a lightweight storefront where gifters can fund a specific item or add crypto to the treasury.</p>
-          </article>
+        <div className="hero-card landing-note-card landing-note-card-owner">
+          <p className="section-kicker">Private tools</p>
+          <h2>Preview, approve, and keep the public page separate.</h2>
+          <p className="lede">
+            The owner view is for saving items, checking readiness, and giving the final buy approval. The public page stays simple for gifting.
+          </p>
         </div>
       </section>
 
       <header className="hero hero-owner">
         <div className="hero-copy">
           <p className="eyebrow">Private owner view</p>
-          <h1>Your shopper dashboard</h1>
+          <h1>Your private shopper view</h1>
           <p className="lede">
             Fund one treasury wallet in {profile.treasuryAsset}. The active path is direct crypto funding. Then the shopper agent either follows your focus item or works the queue from highest priority down.
           </p>
           <div className="hero-pills">
             <span className="pill">Crypto deposit -&gt; treasury wallet</span>
-            <span className="pill">OWS policy -&gt; spend gate</span>
+            <span className="pill">OKX wallet -&gt; spend gate</span>
             <span className="pill">Wallet balance -&gt; spend queue</span>
           </div>
         </div>
@@ -2285,7 +2329,7 @@ export default function App() {
           <article className="info-card">
             <span className="info-step">03</span>
             <h3>Let policy decide spend</h3>
-            <p>Only confirmed items move toward purchase eligibility. OWS policy is the hard stop before the shopper agent can spend from the wallet.</p>
+            <p>Only confirmed items move toward purchase eligibility. Wallet policy is the hard stop before the shopper agent can spend from the wallet.</p>
           </article>
         </div>
         <div className="strategy-banner">
@@ -2349,15 +2393,15 @@ export default function App() {
               <strong>{walletConnected ? 'Wallet verified' : 'Wallet sign-in recommended'}</strong>
               <span>
                 {walletConnected
-                  ? `This owner session is linked to ${shortenWalletAddress(profile.authWalletAddress)} on Base.`
-                  : 'Connect a Base wallet so this owner account stays tied to you across browsers and devices.'}
+                  ? `This owner session is linked to ${shortenWalletAddress(profile.authWalletAddress)}.`
+                  : 'Connect your OKX wallet so this owner account stays tied to you across browsers and devices.'}
               </span>
             </div>
             <div className="row">
               <button type="button" onClick={() => handleWalletLogin()} disabled={busyAction === 'wallet-auth'}>
                 {busyAction === 'wallet-auth'
                   ? 'Connecting wallet...'
-                  : (walletConnected ? 'Reconnect Base wallet' : 'Connect Base wallet')}
+                  : (walletConnected ? 'Reconnect OKX wallet' : 'Connect OKX wallet')}
               </button>
               <button type="button" className="secondary" onClick={handleLogout} disabled={busyAction === 'wallet-auth'}>
                 Sign out
@@ -2365,7 +2409,7 @@ export default function App() {
             </div>
             {!hasInjectedWallet() && (
               <p className="helper-copy">
-                No injected wallet was detected in this browser yet. Open the site in a browser with a Base-compatible wallet extension to sign in.
+                No injected wallet was detected in this browser yet. Open the site in a browser with an OKX-compatible wallet extension to sign in.
               </p>
             )}
             <div className="mode-section">
@@ -2421,10 +2465,7 @@ export default function App() {
               </label>
               <label>
                 Treasury asset
-                <select value={profile.treasuryAsset} onChange={(event) => setProfile({ ...profile, treasuryAsset: event.target.value })}>
-                  <option>RLUSD</option>
-                  <option>USDC</option>
-                </select>
+                <input value="USDC on X Layer" readOnly />
               </label>
             </div>
             <div className="settings-stack">
@@ -2603,7 +2644,7 @@ export default function App() {
             </button>
             <p className="inline-note">
               {nextExecutionMode?.label === 'x402 spend'
-                ? 'Approval opens the x402 spend path for the next eligible cart.'
+                ? 'Approval opens the x402 spend path for the next eligible cart on the configured network.'
                 : 'Approval keeps the fallback path honest while the worker waits for the next supported action.'}
             </p>
           </div>
@@ -2763,7 +2804,7 @@ export default function App() {
                             onClick={handleSwitchToSupportedTreasury}
                             disabled={busyAction === 'switch-treasury'}
                           >
-                            {busyAction === 'switch-treasury' ? 'Switching treasury...' : 'Switch treasury to USDC / Base'}
+                            {busyAction === 'switch-treasury' ? 'Switching treasury...' : 'Switch treasury to USDC / X Layer'}
                           </button>
                         </div>
                       </>
@@ -2870,12 +2911,12 @@ export default function App() {
       </section>
 
       <section className="panel full-width">
-        <div className="panel-heading">
+          <div className="panel-heading">
           <div>
             <p className="section-kicker">Audit</p>
             <h2>Audit trail</h2>
           </div>
-          <p className="subtle-copy">Every reserve, policy decision, and future purchase attempt should land here for OWS-style visibility.</p>
+          <p className="subtle-copy">Every reserve, policy decision, and future purchase attempt should land here for OKX-style visibility.</p>
         </div>
         <ul className="audit-list">
           {auditLogs.map((log) => (

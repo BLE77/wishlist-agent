@@ -15,11 +15,12 @@ function createSeed(overrides = {}) {
     },
     walletContext: {
       userId: 'demo-user',
+      walletProvider: 'okx',
       owsWalletId: 'ows-demo-wallet',
       agentApiKeyId: 'ows_key_demo_shopper',
-      chainId: 'base:mainnet',
+      chainId: 'eip155:196',
       treasuryAsset: 'USDC',
-      fundingAddress: 'treasury-demo-address',
+      fundingAddress: '0x1234567890abcdef1234567890abcdef12345678',
       availableBalance: 120,
     },
     items: [
@@ -523,6 +524,7 @@ test('procured fallback instruments are recorded without marking the item purcha
       },
     ],
   }));
+  const capturedIntents = [];
   const paymentAdapter = {
     getSpendReadiness() {
       return {
@@ -540,11 +542,54 @@ test('procured fallback instruments are recorded without marking the item purcha
           cardId: 'gc_123',
           hasRedemptionCode: true,
         },
+        secureDelivery: {
+          kind: 'gift_card',
+          provider: 'laso',
+          productName: 'Nintendo eShop',
+          amount: 25,
+          currency: 'USD',
+          redemptionCode: 'NINTENDO-ABCD-1234',
+          pinCode: '7777',
+          redemptionUrl: 'https://redeem.example/gc_123',
+        },
+      };
+    },
+  };
+  const notificationAdapter = {
+    getReadiness() {
+      return {
+        source: 'test',
+        configured: true,
+        selectedChannels: ['xmtp', 'in_app'],
+        readyChannels: ['xmtp', 'in_app'],
+        readiness: {
+          xmtp: { ready: true, details: {} },
+          in_app: { ready: true, details: {} },
+          sms: { ready: false, details: {} },
+          push: { ready: false, details: {} },
+        },
+      };
+    },
+    async emitNotificationIntent(intent) {
+      capturedIntents.push(intent);
+      return {
+        status: 'delivered',
+        deliveryState: 'delivered',
+        channels: intent.channels,
+        selectedChannels: intent.channels,
+        readyChannels: ['xmtp', 'in_app'],
+        readiness: this.getReadiness(),
       };
     },
   };
   const now = () => new Date('2026-04-03T21:31:00.000Z');
-  const worker = createWorkerService({ repository, paymentAdapter, now, logger: { info() {} } });
+  const worker = createWorkerService({
+    repository,
+    paymentAdapter,
+    notificationAdapter,
+    now,
+    logger: { info() {} },
+  });
 
   await worker.runOnce();
   const snapshot = repository.snapshot();
@@ -557,6 +602,12 @@ test('procured fallback instruments are recorded without marking the item purcha
   assert.equal(snapshot.jobs.find((job) => job.id === 'job-gift-procured').state, 'completed');
   assert.equal(snapshot.auditLogs[0].eventType, 'purchase_notification_intent_emitted');
   assert.equal(snapshot.auditLogs[1].eventType, 'gift_card_fallback_procured');
+  assert.equal(capturedIntents.length, 1);
+  assert.match(capturedIntents[0].metadata.secureDelivery.xmtpMessage, /NINTENDO-ABCD-1234/);
+  assert.equal(snapshot.auditLogs[0].metadata.intent.metadata.secureDelivery, undefined);
+  assert.equal(snapshot.auditLogs[1].metadata.result.secureDelivery, undefined);
+  assert.equal(snapshot.jobs.find((job) => job.id === 'job-gift-procured').result.result.secureDelivery, undefined);
+  assert.equal(JSON.stringify(snapshot.auditLogs).includes('NINTENDO-ABCD-1234'), false);
 });
 
 test('provider-side payment rails wait for real onchain funds instead of failing terminally', async () => {
@@ -618,7 +669,7 @@ test('provider-side payment rails wait for real onchain funds instead of failing
         status: 'failed',
         code: 'provider_http_402',
         httpStatus: 402,
-        message: 'The treasury wallet still needs real onchain USDC on Base before the x402 auth charge can succeed.',
+        message: 'The treasury wallet still needs real onchain USDC on X Layer before the x402 auth charge can succeed.',
       };
     },
   };
@@ -658,6 +709,7 @@ test('unsupported x402 spend network blocks purchase attempts without retrying',
     ],
     walletContext: {
       userId: 'demo-user',
+      walletProvider: 'ows',
       owsWalletId: 'ows-demo-wallet',
       agentApiKeyId: 'ows_key_demo_shopper',
       chainId: 'xrpl:mainnet',
@@ -906,6 +958,7 @@ test('scanTreasuryBalances records a detected Base USDC deposit and queues sync_
     auditLogs: [],
     walletContext: {
       userId: 'demo-user',
+      walletProvider: 'okx',
       owsWalletId: 'ows-demo-wallet',
       agentApiKeyId: 'ows_key_demo_shopper',
       chainId: 'eip155:8453',

@@ -1,13 +1,26 @@
+import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const DEFAULT_SPEND_PROVIDER = 'ows';
+import { createBrowserCheckoutServiceFromEnv, sanitizeCheckoutSummary } from './browserCheckout.js';
+import { OkxManagedWalletRuntime, isOkxManagedAccountId } from './okxManagedWallet.js';
+
+const DEFAULT_SPEND_PROVIDER = 'okx';
 const DEFAULT_SPEND_MODE = 'non_live';
 const DEFAULT_LASO_BASE_URL = 'https://laso.finance';
+const DEFAULT_ONCHAINOS_CLI_PATH = 'onchainos';
 const LIVE_MODE_VALUES = new Set(['live', 'live_ready']);
-const X402_SUPPORTED_CHAINS = new Set(['eip155:8453', 'base:mainnet']);
+const X402_SUPPORTED_CHAINS = new Set([
+  'eip155:196',
+  'xlayer:mainnet',
+  'xlayer:196',
+  'okb:196',
+  'eip155:8453',
+  'base:mainnet',
+]);
 const EXECUTION_MODES = {
   X402_DIRECT: 'x402_direct',
+  BROWSER_CHECKOUT: 'browser_checkout',
   GIFT_CARD_FALLBACK: 'gift_card_fallback',
   PREPAID_CARD_FALLBACK: 'prepaid_card_fallback',
   VENMO_PAYOUT_FALLBACK: 'venmo_payout_fallback',
@@ -67,6 +80,17 @@ function parseBool(value, fallback = false) {
   return fallback;
 }
 
+function cliBinaryAvailable(cliPath) {
+  const normalized = String(cliPath ?? '').trim();
+  if (!normalized) return false;
+  if (normalized.includes('/')) return existsSync(normalized);
+
+  const result = spawnSync(normalized, ['--version'], {
+    encoding: 'utf8',
+  });
+  return !result.error;
+}
+
 function listMissing(values = []) {
   return values.filter(Boolean);
 }
@@ -74,6 +98,105 @@ function listMissing(values = []) {
 function normalizeConfiguredAsset(value) {
   const next = String(value ?? '').trim();
   return next ? next.toUpperCase() : null;
+}
+
+function normalizeProvider(value) {
+  const next = String(value ?? '').trim().toLowerCase();
+  if (!next) return DEFAULT_SPEND_PROVIDER;
+  if (['okx', 'onchainos', 'xlayer'].includes(next)) return 'okx';
+  if (['ows', 'legacy', 'base'].includes(next)) return 'ows';
+  return next;
+}
+
+function hasOkxCredentialSignal(env = process.env) {
+  return Boolean(
+    env.OKX_API_KEY
+    || env.ONCHAINOS_API_KEY
+    || env.OKX_SECRET_KEY
+    || env.ONCHAINOS_SECRET_KEY
+    || env.OKX_PASSPHRASE
+    || env.ONCHAINOS_PASSPHRASE,
+  );
+}
+
+function hasOkxAuthCredentials(env = process.env) {
+  return Boolean(
+    String(env.OKX_API_KEY || env.ONCHAINOS_API_KEY || '').trim()
+    && String(env.OKX_SECRET_KEY || env.ONCHAINOS_SECRET_KEY || '').trim()
+    && String(env.OKX_PASSPHRASE || env.ONCHAINOS_PASSPHRASE || '').trim(),
+  );
+}
+
+function hasOkxSignals(env = {}) {
+  return Boolean(
+    hasOkxCredentialSignal(env)
+    || env.ONCHAINOS_CLI_PATH
+    || env.XLAYER_RPC_URL
+    || env.X_LAYER_RPC_URL
+    || env.OKX_TREASURY_TOKEN_ADDRESS
+    || env.XLAYER_USDC_ADDRESS
+    || env.X_LAYER_USDC_ADDRESS,
+  );
+}
+
+function resolveSpendProvider(env = process.env) {
+  return normalizeProvider(
+    env.WORKER_SPEND_PROVIDER
+    || (hasOkxSignals(env) ? 'okx' : 'ows'),
+  );
+}
+
+function canonicalChainId(value) {
+  const normalized = String(value ?? '').trim().toLowerCase();
+  if (!normalized) return null;
+  if (normalized === 'eip155:196' || normalized === 'xlayer:mainnet' || normalized === 'xlayer:196' || normalized === 'okb:196') {
+    return 'eip155:196';
+  }
+  if (normalized === 'eip155:8453' || normalized === 'base:mainnet') {
+    return 'eip155:8453';
+  }
+  return normalized;
+}
+
+function normalizeAddress(value) {
+  const next = String(value ?? '').trim();
+  return /^0x[a-fA-F0-9]{40}$/.test(next) ? next : null;
+}
+
+function chainToOnchainosSelector(chainId, fallback = 'xlayer') {
+  const normalized = canonicalChainId(chainId);
+  if (!normalized) return fallback;
+  if (normalized === 'eip155:196') return 'xlayer';
+  if (normalized === 'eip155:8453') return 'base';
+  if (normalized.startsWith('eip155:')) {
+    return normalized.slice('eip155:'.length);
+  }
+  if (normalized.startsWith('xlayer')) return 'xlayer';
+  if (normalized.startsWith('base')) return 'base';
+  return fallback;
+}
+
+function decodeBase64Json(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+
+  try {
+    return JSON.parse(Buffer.from(text, 'base64').toString('utf8'));
+  } catch {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
+  }
+}
+
+function encodeBase64Json(value) {
+  return Buffer.from(JSON.stringify(value)).toString('base64');
+}
+
+function cloneJson(value) {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 }
 
 function normalizeTargetUrl(value) {
@@ -236,6 +359,27 @@ function sanitizeLasoGiftCard(giftCard = {}) {
   };
 }
 
+function buildLasoGiftCardSecureDelivery(giftCard = {}, product = null, fallbackCurrency = 'USD') {
+  const redemptionCode = String(giftCard.redemption_code || '').trim() || null;
+  const pinCode = String(giftCard.pin_code || '').trim() || null;
+  const redemptionUrl = String(giftCard.redemption_url || '').trim() || null;
+
+  if (!redemptionCode && !pinCode && !redemptionUrl) {
+    return null;
+  }
+
+  return {
+    kind: 'gift_card',
+    provider: 'laso',
+    productName: String(product?.name || '').trim() || null,
+    amount: Number(giftCard.amount ?? 0),
+    currency: giftCard.currency || fallbackCurrency || 'USD',
+    redemptionCode,
+    pinCode,
+    redemptionUrl,
+  };
+}
+
 function sanitizeLasoPrepaidCard(cardPayload = {}) {
   const details = cardPayload.card_details || {};
   const cardNumber = String(details.card_number || '').trim();
@@ -254,6 +398,37 @@ function sanitizeLasoPrepaidCard(cardPayload = {}) {
         }
       : null,
     transactionsCount: Array.isArray(cardPayload.transactions) ? cardPayload.transactions.length : 0,
+  };
+}
+
+function buildLasoPrepaidCardSecureInstrument(cardPayload = {}, fallbackCurrency = 'USD') {
+  const details = cardPayload.card_details || {};
+  const cardNumber = String(details.card_number || '').trim() || null;
+  const expMonth = String(details.exp_month || '').trim() || null;
+  const expYear = String(details.exp_year || '').trim() || null;
+  const cvv = String(
+    details.cvv
+    || details.cvc
+    || details.security_code
+    || details.cvv_code
+    || '',
+  ).trim() || null;
+
+  if (!cardNumber || !expMonth || !expYear) {
+    return null;
+  }
+
+  return {
+    kind: 'prepaid_card',
+    provider: 'laso',
+    cardNumber,
+    expMonth,
+    expYear,
+    cvv,
+    holderName: String(details.cardholder_name || details.card_holder_name || '').trim() || null,
+    billingZip: String(details.zip || details.postal_code || '').trim() || null,
+    availableBalance: Number(details.available_balance ?? cardPayload.usd_amount ?? 0),
+    currency: fallbackCurrency || 'USD',
   };
 }
 
@@ -282,7 +457,7 @@ function buildSpendBlockedResult({ item, readiness, fallback = null }) {
     return {
       status: 'non_live',
       code: 'non_live_treasury_mode',
-      message: `Spend is intentionally disabled for ${item.normalizedTitle}; the worker is running crypto-first treasury mode only.`,
+      message: `Spend is intentionally disabled for ${item.normalizedTitle}; the worker is running ${readiness.provider || DEFAULT_SPEND_PROVIDER} treasury mode only.`,
       readiness,
       fallback,
     };
@@ -292,7 +467,7 @@ function buildSpendBlockedResult({ item, readiness, fallback = null }) {
     return {
       status: 'live_unconfigured',
       code: 'live_spend_missing_config',
-      message: `Live spend mode is enabled for ${item.normalizedTitle}, but the required OWS environment config is missing.`,
+      message: `Live spend mode is enabled for ${item.normalizedTitle}, but the required ${readiness.provider || DEFAULT_SPEND_PROVIDER} environment config is missing.`,
       readiness,
       fallback,
     };
@@ -315,7 +490,9 @@ function buildFallbackUnconfiguredResult({ item, executionMode, fallbackReadines
   return {
     status: fallbackReadiness.state,
     code: `${executionMode}_missing_configuration`,
-    message: fallbackReadiness.executionMode === EXECUTION_MODES.GIFT_CARD_FALLBACK
+    message: fallbackReadiness.executionMode === EXECUTION_MODES.BROWSER_CHECKOUT
+      ? `${item.normalizedTitle} requires a Laso prepaid-card funding path before the worker can attempt browser checkout.`
+      : fallbackReadiness.executionMode === EXECUTION_MODES.GIFT_CARD_FALLBACK
       ? `${item.normalizedTitle} requires a configured Laso gift-card target before the worker can buy the fallback instrument.`
       : fallbackReadiness.executionMode === EXECUTION_MODES.PREPAID_CARD_FALLBACK
         ? `${item.normalizedTitle} requires Laso prepaid-card fallback metadata before the worker can buy the fallback instrument.`
@@ -330,8 +507,8 @@ function buildFallbackUnconfiguredResult({ item, executionMode, fallbackReadines
 function buildCliFailureResult({ error, readiness }) {
   return {
     status: 'failed',
-    code: error?.code === 'ENOENT' ? 'ows_cli_unavailable' : 'ows_pay_request_failed',
-    message: error?.message || 'OWS CLI request failed.',
+    code: error?.code === 'ENOENT' ? `${readiness.provider || 'provider'}_cli_unavailable` : `${readiness.provider || 'provider'}_pay_request_failed`,
+    message: error?.message || 'Provider CLI request failed.',
     readiness,
   };
 }
@@ -339,8 +516,8 @@ function buildCliFailureResult({ error, readiness }) {
 function buildRejectedCliResult({ result, readiness }) {
   return {
     status: 'failed',
-    code: 'ows_pay_request_rejected',
-    message: String(result?.stderr || result?.stdout || 'OWS pay request failed').trim(),
+    code: `${readiness.provider || 'provider'}_pay_request_rejected`,
+    message: String(result?.stderr || result?.stdout || 'Provider pay request failed').trim(),
     readiness,
   };
 }
@@ -348,6 +525,7 @@ function buildRejectedCliResult({ result, readiness }) {
 export function resolveFallbackReadiness(item = {}) {
   const executionMode = normalizeExecutionMode(item.executionMode, item);
   if (![
+    EXECUTION_MODES.BROWSER_CHECKOUT,
     EXECUTION_MODES.GIFT_CARD_FALLBACK,
     EXECUTION_MODES.PREPAID_CARD_FALLBACK,
     EXECUTION_MODES.VENMO_PAYOUT_FALLBACK,
@@ -358,7 +536,9 @@ export function resolveFallbackReadiness(item = {}) {
 
   const provider = normalizeFallbackProvider(item.fallbackProvider);
   const productType = normalizeFallbackProductType(item.fallbackProductType);
-  const expectedProductType = executionMode === EXECUTION_MODES.GIFT_CARD_FALLBACK
+  const expectedProductType = executionMode === EXECUTION_MODES.BROWSER_CHECKOUT
+    ? 'prepaid_card'
+    : executionMode === EXECUTION_MODES.GIFT_CARD_FALLBACK
     ? 'gift_card'
     : executionMode === EXECUTION_MODES.PREPAID_CARD_FALLBACK
       ? 'prepaid_card'
@@ -406,34 +586,39 @@ export function resolveFallbackReadiness(item = {}) {
 }
 
 export function isX402SupportedChain(chainId) {
-  const normalized = String(chainId ?? '').trim().toLowerCase();
-  return X402_SUPPORTED_CHAINS.has(normalized);
+  const normalized = canonicalChainId(chainId);
+  return Boolean(normalized && X402_SUPPORTED_CHAINS.has(normalized));
 }
 
 export function resolveSpendReadiness(env = process.env, walletScope = null) {
-  const provider = String(env.WORKER_SPEND_PROVIDER || DEFAULT_SPEND_PROVIDER).trim().toLowerCase();
+  const provider = resolveSpendProvider(env);
   const mode = normalizeMode(env.WORKER_SPEND_MODE);
   const liveRequested = LIVE_MODE_VALUES.has(String(env.WORKER_SPEND_MODE ?? '').trim().toLowerCase());
   const spendDisabled = parseBool(env.WORKER_SPEND_DISABLED, false);
-  const effectiveWalletId = walletScope?.owsWalletId ?? env.OWS_WALLET_ID ?? null;
-  const effectiveAgentApiKeyId = walletScope?.agentApiKeyId ?? env.OWS_AGENT_API_KEY_ID ?? null;
-  const effectiveChainId = env.OWS_CHAIN_ID ?? walletScope?.chainId ?? null;
-  const effectiveTreasuryAsset = normalizeConfiguredAsset(env.OWS_TREASURY_ASSET) ?? walletScope?.treasuryAsset ?? null;
+  const effectiveWalletId = walletScope?.walletId ?? walletScope?.owsWalletId ?? env.WORKER_WALLET_ID ?? env.OWS_WALLET_ID ?? null;
+  const effectiveAgentApiKeyId = walletScope?.apiCredentialId ?? walletScope?.agentApiKeyId ?? env.WORKER_API_CREDENTIAL_ID ?? env.OWS_AGENT_API_KEY_ID ?? null;
+  const effectiveChainId = canonicalChainId(env.WORKER_TREASURY_CHAIN_ID ?? env.OWS_CHAIN_ID ?? walletScope?.chainId ?? null);
+  const effectiveTreasuryAsset = normalizeConfiguredAsset(env.WORKER_TREASURY_ASSET ?? env.OWS_TREASURY_ASSET) ?? walletScope?.treasuryAsset ?? null;
+  const cliPath = String(env.ONCHAINOS_CLI_PATH || DEFAULT_ONCHAINOS_CLI_PATH).trim() || DEFAULT_ONCHAINOS_CLI_PATH;
+  const okxCredentialConfigured = hasOkxAuthCredentials(env);
+  const supportedNetwork = isX402SupportedChain(effectiveChainId);
+  const cliConfigured = provider !== 'ows' ? cliBinaryAvailable(cliPath) : true;
 
   const requiredFields = provider === 'ows'
     ? ['OWS_WALLET_ID', 'OWS_AGENT_API_KEY_ID', 'OWS_CHAIN_ID', 'OWS_TREASURY_ASSET']
-    : ['SPEND_PROVIDER_TOKEN'];
+    : ['OKX_AUTH_CREDENTIALS', 'WORKER_TREASURY_CHAIN_ID', 'WORKER_TREASURY_ASSET'];
 
   const fieldValues = {
     OWS_WALLET_ID: effectiveWalletId,
     OWS_AGENT_API_KEY_ID: effectiveAgentApiKeyId,
     OWS_CHAIN_ID: effectiveChainId,
     OWS_TREASURY_ASSET: effectiveTreasuryAsset,
-    SPEND_PROVIDER_TOKEN: env.SPEND_PROVIDER_TOKEN ?? null,
+    OKX_AUTH_CREDENTIALS: okxCredentialConfigured ? 'configured' : '',
+    WORKER_TREASURY_CHAIN_ID: effectiveChainId,
+    WORKER_TREASURY_ASSET: effectiveTreasuryAsset,
   };
   const missingFields = listMissing(requiredFields.filter((field) => !String(fieldValues[field] ?? '').trim()));
-  const supportedNetwork = isX402SupportedChain(effectiveChainId);
-  const liveConfigured = mode === 'live_ready' && missingFields.length === 0 && supportedNetwork;
+  const liveConfigured = mode === 'live_ready' && missingFields.length === 0 && supportedNetwork && cliConfigured;
   const state = spendDisabled || mode === 'non_live'
     ? 'non_live'
     : liveConfigured
@@ -451,20 +636,103 @@ export function resolveSpendReadiness(env = process.env, walletScope = null) {
     missingFields,
     requiredFields,
     config: {
+      walletId: effectiveWalletId,
+      apiCredentialId: effectiveAgentApiKeyId,
       owsWalletId: effectiveWalletId,
       agentApiKeyId: effectiveAgentApiKeyId,
       chainId: effectiveChainId,
       treasuryAsset: effectiveTreasuryAsset,
       networkSupported: supportedNetwork,
+      cliPath,
+      cliConfigured,
       nonLiveMode: state === 'non_live',
       spendDisabled,
     },
   };
 }
 
+function parseWalletStatusOutput(stdout = '') {
+  const parsed = parseJsonOutput(stdout);
+  if (parsed && typeof parsed === 'object') return parsed;
+  return null;
+}
+
+function getSelectedAcceptedEntry(accepts = [], signResult = {}) {
+  if (!Array.isArray(accepts) || accepts.length === 0) return null;
+
+  if (signResult.sessionCert) {
+    return cloneJson(accepts.find((entry) => String(entry?.scheme || '').trim().toLowerCase() === 'aggr_deferred') || accepts[0]);
+  }
+
+  return cloneJson(
+    accepts.find((entry) => String(entry?.scheme || '').trim().toLowerCase() === 'exact')
+      || accepts.find((entry) => String(entry?.scheme || '').trim().toLowerCase() === 'aggr_deferred')
+      || accepts[0],
+  );
+}
+
+function buildX402PaymentPayload({ decoded, signResult, selectedAccepted }) {
+  const version = Number(decoded?.x402Version ?? 2);
+
+  if (version >= 2) {
+    return {
+      headerName: 'PAYMENT-SIGNATURE',
+      payload: {
+        x402Version: 2,
+        resource: decoded.resource,
+        accepted: selectedAccepted,
+        payload: {
+          signature: signResult.signature,
+          authorization: signResult.authorization,
+        },
+      },
+    };
+  }
+
+  return {
+    headerName: 'X-PAYMENT',
+    payload: {
+      x402Version: 1,
+      scheme: selectedAccepted?.scheme,
+      network: selectedAccepted?.network,
+      payload: {
+        signature: signResult.signature,
+        authorization: signResult.authorization,
+      },
+    },
+  };
+}
+
+function decode402Challenge(response, bodyText = '') {
+  const headerValue = response.headers.get('PAYMENT-REQUIRED');
+  if (headerValue) {
+    const decoded = decodeBase64Json(headerValue);
+    if (decoded) {
+      return {
+        decoded,
+        version: Number(decoded.x402Version ?? 2),
+      };
+    }
+  }
+
+  const decodedBody = decodeBase64Json(bodyText);
+  if (decodedBody) {
+    return {
+      decoded: decodedBody,
+      version: Number(decodedBody.x402Version ?? 1),
+    };
+  }
+
+  return {
+    decoded: null,
+    version: null,
+  };
+}
+
 export class NoopPaymentAdapter {
-  constructor({ env = process.env } = {}) {
+  constructor({ env = process.env, browserCheckoutService = createBrowserCheckoutServiceFromEnv(env) } = {}) {
     this.env = env;
+    this.browserCheckoutService = browserCheckoutService;
   }
 
   getSpendReadiness(walletScope = null) {
@@ -477,7 +745,7 @@ export class NoopPaymentAdapter {
     };
   }
 
-  async executePurchase({ item, walletScope }) {
+  async executePurchase({ item, walletScope, profile = null }) {
     const readiness = this.getSpendReadiness(walletScope);
     const executionMode = normalizeExecutionMode(item.executionMode, item);
     const fallbackReadiness = resolveFallbackReadiness(item);
@@ -507,7 +775,9 @@ export class NoopPaymentAdapter {
       return {
         status: fallbackReadiness.state,
         code: `${executionMode}_adapter_stubbed`,
-        message: fallbackReadiness.executionMode === EXECUTION_MODES.GIFT_CARD_FALLBACK
+        message: fallbackReadiness.executionMode === EXECUTION_MODES.BROWSER_CHECKOUT
+          ? `${item.normalizedTitle} is configured for browser checkout, but the live browser automation adapter is not wired yet.`
+          : fallbackReadiness.executionMode === EXECUTION_MODES.GIFT_CARD_FALLBACK
           ? `${item.normalizedTitle} is configured for Laso gift-card fallback, but the live fallback executor is not wired yet.`
           : `${item.normalizedTitle} is configured for Laso prepaid-card fallback, but the live fallback executor is not wired yet.`,
         fallback: fallbackReadiness,
@@ -528,8 +798,8 @@ export class NoopPaymentAdapter {
 }
 
 export class OwsCliPaymentAdapter extends NoopPaymentAdapter {
-  constructor({ env = process.env, runPayRequest = null, fetchImpl = globalThis.fetch } = {}) {
-    super({ env });
+  constructor({ env = process.env, runPayRequest = null, fetchImpl = globalThis.fetch, browserCheckoutService = createBrowserCheckoutServiceFromEnv(env) } = {}) {
+    super({ env, browserCheckoutService });
     this.runPayRequest = runPayRequest;
     this.fetchImpl = fetchImpl;
   }
@@ -618,7 +888,20 @@ export class OwsCliPaymentAdapter extends NoopPaymentAdapter {
   }
 
   getWalletReference(walletScope, readiness) {
-    return walletScope?.walletName || walletScope?.owsWalletId || readiness.config.owsWalletId || null;
+    return walletScope?.walletName
+      || walletScope?.walletId
+      || walletScope?.owsWalletId
+      || readiness.config.walletId
+      || readiness.config.owsWalletId
+      || null;
+  }
+
+  getChainSelector(walletScope = {}, readiness = this.getSpendReadiness()) {
+    return chainToOnchainosSelector(
+      walletScope?.chainId
+      || readiness?.config?.chainId
+      || null,
+    );
   }
 
   getLasoBaseUrl() {
@@ -711,7 +994,7 @@ export class OwsCliPaymentAdapter extends NoopPaymentAdapter {
 
   async authorizeLaso({ wallet, readiness = this.getSpendReadiness() }) {
     const authUrl = this.buildLasoUrl('/auth');
-    const authResult = this.runPaidJsonRequest({ wallet, url: authUrl, readiness });
+    const authResult = await this.runPaidJsonRequest({ wallet, url: authUrl, readiness });
     if (!authResult.ok) return authResult.errorResult;
 
     const idToken = authResult.data?.auth?.id_token;
@@ -725,7 +1008,7 @@ export class OwsCliPaymentAdapter extends NoopPaymentAdapter {
       return {
         status: 'failed',
         code: 'laso_auth_missing_token',
-        message: `Laso auth did not return an id_token.${responseHint} This usually means the treasury wallet still needs real onchain USDC on Base before the x402 auth charge can succeed.`,
+        message: `Laso auth did not return an id_token.${responseHint} This usually means the treasury wallet still needs real onchain USDC on X Layer before the x402 auth charge can succeed.`,
         readiness,
       };
     }
@@ -855,7 +1138,7 @@ export class OwsCliPaymentAdapter extends NoopPaymentAdapter {
       laso_server_id: resolvedTarget.productId,
       country: resolvedTarget.country || 'US',
     });
-    const orderResult = this.runPaidJsonRequest({ wallet, url: orderUrl, readiness });
+    const orderResult = await this.runPaidJsonRequest({ wallet, url: orderUrl, readiness });
     if (!orderResult.ok) return orderResult.errorResult;
 
     const giftCard = orderResult.data?.gift_card;
@@ -877,6 +1160,11 @@ export class OwsCliPaymentAdapter extends NoopPaymentAdapter {
       provider: 'laso',
       fallback: fallbackReadiness,
       artifact: sanitizeLasoGiftCard(giftCard),
+      secureDelivery: buildLasoGiftCardSecureDelivery(
+        giftCard,
+        resolvedTarget.product,
+        item.currency || 'USD',
+      ),
       resolvedProduct: resolvedTarget.product
         ? {
             productId: resolvedTarget.product.laso_server_id,
@@ -892,7 +1180,7 @@ export class OwsCliPaymentAdapter extends NoopPaymentAdapter {
     };
   }
 
-  async executeLasoPrepaidCard({ item, wallet, fallbackReadiness, purchaseAttemptId, readiness = this.getSpendReadiness() }) {
+  async procureLasoPrepaidCardDetails({ item, wallet, fallbackReadiness, purchaseAttemptId, readiness = this.getSpendReadiness() }) {
     const amount = resolveAmount(item);
     if (amount === null) {
       return {
@@ -905,7 +1193,7 @@ export class OwsCliPaymentAdapter extends NoopPaymentAdapter {
     }
 
     const cardUrl = this.buildLasoUrl('/get-card', { amount });
-    const cardResult = this.runPaidJsonRequest({ wallet, url: cardUrl, readiness });
+    const cardResult = await this.runPaidJsonRequest({ wallet, url: cardUrl, readiness });
     if (!cardResult.ok) return cardResult.errorResult;
 
     const idToken = cardResult.data?.auth?.id_token;
@@ -951,15 +1239,16 @@ export class OwsCliPaymentAdapter extends NoopPaymentAdapter {
       }
 
       return {
-        status: 'prepaid_card_procured',
-        code: 'laso_prepaid_card_procured',
-        message: `Procured a Laso prepaid card fallback for ${item.normalizedTitle}.`,
-        finalPrice: amount,
-        externalRef: card.card_id || purchaseAttemptId,
-        provider: 'laso',
-        fallback: fallbackReadiness,
-        artifact: sanitizeLasoPrepaidCard(cardDataPayload),
-        readiness,
+        status: 'ready',
+        purchase: {
+          finalPrice: amount,
+          externalRef: card.card_id || purchaseAttemptId,
+          provider: 'laso',
+          fallback: fallbackReadiness,
+          artifact: sanitizeLasoPrepaidCard(cardDataPayload),
+          secureInstrument: buildLasoPrepaidCardSecureInstrument(cardDataPayload, item.currency || 'USD'),
+          readiness,
+        },
       };
     }
 
@@ -969,6 +1258,18 @@ export class OwsCliPaymentAdapter extends NoopPaymentAdapter {
       message: `Laso is still provisioning the prepaid card for ${item.normalizedTitle}. Retry the purchase attempt after the card finishes initializing.`,
       externalRef: card.card_id || purchaseAttemptId,
       readiness,
+    };
+  }
+
+  async executeLasoPrepaidCard(args) {
+    const procured = await this.procureLasoPrepaidCardDetails(args);
+    if (procured.status !== 'ready') return procured;
+
+    return {
+      status: 'prepaid_card_procured',
+      code: 'laso_prepaid_card_procured',
+      message: `Procured a Laso prepaid card fallback for ${args.item.normalizedTitle}.`,
+      ...procured.purchase,
     };
   }
 
@@ -996,7 +1297,7 @@ export class OwsCliPaymentAdapter extends NoopPaymentAdapter {
       platform: fallbackReadiness.productType,
       recipient_id: recipientId,
     });
-    const result = this.runPaidJsonRequest({ wallet, url, readiness });
+    const result = await this.runPaidJsonRequest({ wallet, url, readiness });
     if (!result.ok) return result.errorResult;
 
     if (!result.data?.success) {
@@ -1025,70 +1326,25 @@ export class OwsCliPaymentAdapter extends NoopPaymentAdapter {
     };
   }
 
-  async executePurchase({ item, walletScope, purchaseAttemptId }) {
-    const readiness = this.getSpendReadiness(walletScope);
-    const executionMode = normalizeExecutionMode(item.executionMode, item);
-    const fallbackReadiness = resolveFallbackReadiness(item);
-
-    if (executionMode === EXECUTION_MODES.MANUAL_CHECKOUT_REQUIRED) {
+  async executeFallbackSpend({ item, walletScope, purchaseAttemptId, readiness, fallbackReadiness }) {
+    const wallet = this.getWalletReference(walletScope, readiness);
+    if (!wallet) {
       return {
-        status: 'manual_required',
-        code: 'manual_checkout_required',
-        message: `${item.normalizedTitle} still requires manual checkout because no autonomous payment route is configured.`,
+        status: 'live_unconfigured',
+        code: 'provider_wallet_missing',
+        message: `Live spend is enabled for ${item.normalizedTitle}, but the worker does not have a usable wallet reference.`,
         readiness,
+        fallback: fallbackReadiness,
       };
     }
 
-    if (fallbackReadiness) {
-      if (!fallbackReadiness.ready) {
-        return buildFallbackUnconfiguredResult({
-          item,
-          executionMode,
-          fallbackReadiness,
-          readiness,
-        });
-      }
+    const walletAvailability = this.ensureWalletAvailable({ wallet, walletScope, readiness });
+    if (!walletAvailability.ok) {
+      return walletAvailability.result;
+    }
 
-      const blocked = buildSpendBlockedResult({ item, readiness, fallback: fallbackReadiness });
-      if (blocked) return blocked;
-
-      const wallet = this.getWalletReference(walletScope, readiness);
-      if (!wallet) {
-        return {
-          status: 'live_unconfigured',
-          code: 'ows_wallet_missing',
-          message: `Live spend is enabled for ${item.normalizedTitle}, but the worker does not have a usable OWS wallet reference.`,
-          readiness,
-          fallback: fallbackReadiness,
-        };
-      }
-
-      const walletAvailability = this.ensureWalletAvailable({ wallet, walletScope, readiness });
-      if (!walletAvailability.ok) {
-        return walletAvailability.result;
-      }
-
-      if (fallbackReadiness.productType === 'gift_card') {
-        return this.executeLasoGiftCard({
-          item,
-          wallet,
-          fallbackReadiness,
-          purchaseAttemptId,
-          readiness,
-        });
-      }
-
-      if (fallbackReadiness.productType === 'prepaid_card') {
-        return this.executeLasoPrepaidCard({
-          item,
-          wallet,
-          fallbackReadiness,
-          purchaseAttemptId,
-          readiness,
-        });
-      }
-
-      return this.executeLasoSendPayment({
+    if (fallbackReadiness.productType === 'gift_card') {
+      return this.executeLasoGiftCard({
         item,
         wallet,
         fallbackReadiness,
@@ -1097,9 +1353,115 @@ export class OwsCliPaymentAdapter extends NoopPaymentAdapter {
       });
     }
 
-    const blocked = buildSpendBlockedResult({ item, readiness });
-    if (blocked) return blocked;
+    if (fallbackReadiness.productType === 'prepaid_card') {
+      return this.executeLasoPrepaidCard({
+        item,
+        wallet,
+        fallbackReadiness,
+        purchaseAttemptId,
+        readiness,
+      });
+    }
 
+    return this.executeLasoSendPayment({
+      item,
+      wallet,
+      fallbackReadiness,
+      purchaseAttemptId,
+      readiness,
+    });
+  }
+
+  async executeBrowserCheckoutSpend({ item, profile, walletScope, purchaseAttemptId, readiness, fallbackReadiness }) {
+    const browserReadiness = this.browserCheckoutService?.getReadiness?.() || {
+      enabled: false,
+      configured: false,
+    };
+
+    if (!browserReadiness.enabled || !browserReadiness.configured) {
+      return {
+        status: 'live_unconfigured',
+        code: 'browser_checkout_runtime_unavailable',
+        message: `${item.normalizedTitle} is configured for browser checkout, but Chromium or the checkout runtime is not available on the worker.`,
+        readiness,
+        fallback: fallbackReadiness,
+      };
+    }
+
+    const wallet = this.getWalletReference(walletScope, readiness);
+    if (!wallet) {
+      return {
+        status: 'live_unconfigured',
+        code: 'provider_wallet_missing',
+        message: `Live spend is enabled for ${item.normalizedTitle}, but the worker does not have a usable wallet reference.`,
+        readiness,
+        fallback: fallbackReadiness,
+      };
+    }
+
+    const walletAvailability = this.ensureWalletAvailable({ wallet, walletScope, readiness });
+    if (!walletAvailability.ok) {
+      return walletAvailability.result;
+    }
+
+    const procured = await this.procureLasoPrepaidCardDetails({
+      item,
+      wallet,
+      fallbackReadiness,
+      purchaseAttemptId,
+      readiness,
+    });
+    if (procured.status !== 'ready') return procured;
+
+    const checkoutInstrument = procured.purchase.secureInstrument;
+    if (!checkoutInstrument) {
+      return {
+        status: 'prepaid_card_procured',
+        code: 'browser_checkout_card_incomplete',
+        message: `Procured a Laso prepaid card for ${item.normalizedTitle}, but the secure card fields needed for browser checkout were incomplete.`,
+        finalPrice: procured.purchase.finalPrice,
+        externalRef: procured.purchase.externalRef,
+        provider: procured.purchase.provider,
+        fallback: procured.purchase.fallback,
+        artifact: procured.purchase.artifact,
+        readiness,
+      };
+    }
+
+    const checkoutResult = await this.browserCheckoutService.runCheckout({
+      item,
+      profile,
+      paymentInstrument: checkoutInstrument,
+    });
+
+    if (!checkoutResult.ok) {
+      return {
+        status: 'prepaid_card_procured',
+        code: checkoutResult.code || 'browser_checkout_incomplete',
+        message: `Procured a Laso prepaid card for ${item.normalizedTitle}, but browser checkout stopped before order submission: ${checkoutResult.message}`,
+        finalPrice: procured.purchase.finalPrice,
+        externalRef: procured.purchase.externalRef,
+        provider: 'browser_checkout',
+        fallback: procured.purchase.fallback,
+        artifact: procured.purchase.artifact,
+        browserCheckout: sanitizeCheckoutSummary(checkoutResult),
+        readiness,
+      };
+    }
+
+    return {
+      status: 'succeeded',
+      code: checkoutResult.code || 'browser_checkout_succeeded',
+      message: checkoutResult.message || `Browser checkout completed for ${item.normalizedTitle}.`,
+      finalPrice: Number(checkoutResult.finalPrice ?? procured.purchase.finalPrice ?? item.currentPrice ?? item.targetPrice ?? 0),
+      externalRef: checkoutResult.externalRef || procured.purchase.externalRef || purchaseAttemptId || item.sourceUrl,
+      provider: 'browser_checkout',
+      response: sanitizeCheckoutSummary(checkoutResult),
+      readiness,
+    };
+  }
+
+  async executeX402DirectSpend({ item, walletScope, purchaseAttemptId, readiness }) {
     const targetUrl = normalizeTargetUrl(item.paymentTargetUrl);
     if (!targetUrl) {
       return {
@@ -1114,14 +1476,14 @@ export class OwsCliPaymentAdapter extends NoopPaymentAdapter {
     if (!wallet) {
       return {
         status: 'live_unconfigured',
-        code: 'ows_wallet_missing',
-        message: `Live spend is enabled for ${item.normalizedTitle}, but the worker does not have a usable OWS wallet reference.`,
+        code: 'provider_wallet_missing',
+        message: `Live spend is enabled for ${item.normalizedTitle}, but the worker does not have a usable wallet reference.`,
         readiness,
       };
     }
 
-    const walletChainId = String(walletScope?.chainId || '').trim().toLowerCase();
-    const configuredChainId = String(readiness.config.chainId || '').trim().toLowerCase();
+    const walletChainId = canonicalChainId(walletScope?.chainId || null);
+    const configuredChainId = canonicalChainId(readiness.config.chainId || null);
     if (!walletChainId) {
       return {
         status: 'live_unconfigured',
@@ -1166,8 +1528,661 @@ export class OwsCliPaymentAdapter extends NoopPaymentAdapter {
       readiness,
     };
   }
+
+  async executePurchase({ item, walletScope, purchaseAttemptId, profile = null }) {
+    const readiness = this.getSpendReadiness(walletScope);
+    const executionMode = normalizeExecutionMode(item.executionMode, item);
+    const fallbackReadiness = resolveFallbackReadiness(item);
+
+    if (executionMode === EXECUTION_MODES.MANUAL_CHECKOUT_REQUIRED) {
+      return {
+        status: 'manual_required',
+        code: 'manual_checkout_required',
+        message: `${item.normalizedTitle} still requires manual checkout because no autonomous payment route is configured.`,
+        readiness,
+      };
+    }
+
+    if (executionMode === EXECUTION_MODES.BROWSER_CHECKOUT) {
+      if (!fallbackReadiness?.ready) {
+        return buildFallbackUnconfiguredResult({
+          item,
+          executionMode,
+          fallbackReadiness: fallbackReadiness || resolveFallbackReadiness({
+            ...item,
+            fallbackProvider: item.fallbackProvider || 'laso',
+            fallbackProductType: item.fallbackProductType || 'prepaid_card',
+            executionMode,
+          }),
+          readiness,
+        });
+      }
+
+      const blocked = buildSpendBlockedResult({ item, readiness, fallback: fallbackReadiness });
+      if (blocked) return blocked;
+
+      return this.executeBrowserCheckoutSpend({
+        item,
+        profile,
+        walletScope,
+        purchaseAttemptId,
+        readiness,
+        fallbackReadiness,
+      });
+    }
+
+    if (fallbackReadiness) {
+      if (!fallbackReadiness.ready) {
+        return buildFallbackUnconfiguredResult({
+          item,
+          executionMode,
+          fallbackReadiness,
+          readiness,
+        });
+      }
+
+      const blocked = buildSpendBlockedResult({ item, readiness, fallback: fallbackReadiness });
+      if (blocked) return blocked;
+
+      return this.executeFallbackSpend({
+        item,
+        walletScope,
+        purchaseAttemptId,
+        readiness,
+        fallbackReadiness,
+      });
+    }
+
+    const blocked = buildSpendBlockedResult({ item, readiness });
+    if (blocked) return blocked;
+
+    return this.executeX402DirectSpend({
+      item,
+      walletScope,
+      purchaseAttemptId,
+      readiness,
+    });
+  }
+}
+
+export class OkxOnchainOsPaymentAdapter extends OwsCliPaymentAdapter {
+  getCliPath() {
+    return String(this.env.ONCHAINOS_CLI_PATH || DEFAULT_ONCHAINOS_CLI_PATH).trim() || DEFAULT_ONCHAINOS_CLI_PATH;
+  }
+
+  getManagedWalletRuntime() {
+    if (!this.okxManagedWalletRuntime) {
+      this.okxManagedWalletRuntime = new OkxManagedWalletRuntime({
+        env: this.env,
+        execute: (args, env) => this.executeOnchainOs(args, env),
+      });
+    }
+
+    return this.okxManagedWalletRuntime;
+  }
+
+  getWalletReference(walletScope, readiness) {
+    const walletId = walletScope?.walletId
+      || walletScope?.owsWalletId
+      || readiness?.config?.walletId
+      || readiness?.config?.owsWalletId
+      || null;
+
+    if (isOkxManagedAccountId(walletId)) {
+      return walletId;
+    }
+
+    return normalizeAddress(walletScope?.fundingAddress)
+      || super.getWalletReference(walletScope, readiness);
+  }
+
+  executeOnchainOs(args, env = this.env) {
+    return spawnSync(this.getCliPath(), args, {
+      encoding: 'utf8',
+      env,
+    });
+  }
+
+  getWalletStatus(chainSelector) {
+    const result = this.executeOnchainOs(['wallet', 'status', '--chain', chainSelector]);
+    if (result.error || result.status !== 0) {
+      return {
+        ok: false,
+        error: result.error || new Error(result.stderr || 'Unable to read OnchainOS wallet status'),
+        result,
+      };
+    }
+
+    const data = parseWalletStatusOutput(result.stdout);
+    return {
+      ok: Boolean(data),
+      data,
+      result,
+    };
+  }
+
+  ensureWalletSession(chainSelector) {
+    const status = this.getWalletStatus(chainSelector);
+    if (status.ok && status.data?.data?.loggedIn) {
+      return { ok: true, status: status.data.data, refreshed: false };
+    }
+
+    if (!hasOkxAuthCredentials(this.env)) {
+      return {
+        ok: false,
+        error: new Error('OnchainOS wallet is not logged in and full OKX credentials are not configured for silent login'),
+        result: status.result,
+      };
+    }
+
+    let loginResult = this.executeOnchainOs(['wallet', 'login', '--chain', chainSelector]);
+
+    if (!loginResult || loginResult.status !== 0) {
+      loginResult = this.executeOnchainOs(['wallet', 'login', '--chain', chainSelector, '--force']);
+    }
+
+    if (loginResult.error || loginResult.status !== 0) {
+      return {
+        ok: false,
+        error: loginResult.error || new Error(loginResult.stderr || 'OnchainOS wallet login failed'),
+        result: loginResult,
+      };
+    }
+
+    const refreshed = this.getWalletStatus(chainSelector);
+    if (refreshed.ok && refreshed.data?.data?.loggedIn) {
+      return { ok: true, status: refreshed.data.data, refreshed: true };
+    }
+
+    return {
+      ok: false,
+      error: refreshed.error || new Error('OnchainOS wallet login did not produce a logged-in session'),
+      result: refreshed.result || loginResult,
+    };
+  }
+
+  ensureWalletAvailable({ wallet, walletScope, readiness }) {
+    const selection = this.ensureManagedWalletSelection({
+      wallet,
+      walletScope,
+      readiness,
+    });
+
+    if (selection.ok) {
+      return { ok: true, imported: false };
+    }
+
+    return {
+      ok: false,
+      result: {
+        status: 'failed',
+        code: 'onchainos_wallet_login_failed',
+        message: selection.error?.message || 'Unable to activate the OnchainOS wallet session.',
+        readiness,
+        wallet: normalizeAddress(wallet) || wallet || null,
+      },
+    };
+  }
+
+  ensureManagedWalletSelection({ wallet = null, walletScope = {}, readiness = this.getSpendReadiness(), chainSelector = null } = {}) {
+    const resolvedChainSelector = chainSelector || this.getChainSelector(walletScope, readiness);
+    const runtime = this.getManagedWalletRuntime();
+    const expectedAccountId = isOkxManagedAccountId(walletScope?.walletId || walletScope?.owsWalletId)
+      ? (walletScope?.walletId || walletScope?.owsWalletId)
+      : isOkxManagedAccountId(wallet)
+        ? wallet
+        : null;
+    const expectedFundingAddress = normalizeAddress(walletScope?.fundingAddress)
+      || normalizeAddress(wallet)
+      || null;
+
+    return runtime.ensureActiveAccount({
+      accountId: expectedAccountId,
+      chainSelector: resolvedChainSelector,
+      expectedFundingAddress,
+    });
+  }
+
+  signX402Payment({ accepts, chainSelector, fromAddress = null }) {
+    const args = [
+      'payment',
+      'x402-pay',
+      '--chain',
+      chainSelector,
+      '--accepts',
+      JSON.stringify(accepts),
+    ];
+
+    if (fromAddress) {
+      args.push('--from', fromAddress);
+    }
+
+    const result = this.executeOnchainOs(args);
+
+    if (result.error || result.status !== 0) {
+      return {
+        ok: false,
+        error: result.error || new Error(result.stderr || 'OnchainOS x402 signing failed'),
+        result,
+      };
+    }
+
+    const data = parseJsonOutput(result.stdout) || parseWalletStatusOutput(result.stdout);
+    if (!data || typeof data.signature !== 'string' || !data.authorization) {
+      return {
+        ok: false,
+        error: new Error('OnchainOS x402 signer returned an invalid payload'),
+        result,
+      };
+    }
+
+    return {
+      ok: true,
+      data,
+    };
+  }
+
+  async runPaidJsonRequest({ wallet, walletScope = null, url, method = 'GET', body = null, readiness = this.getSpendReadiness() }) {
+    const replayBody = typeof body === 'string' || body === null ? body : JSON.stringify(body);
+    const requestHeaders = typeof body === 'object' && body !== null
+      ? { 'Content-Type': 'application/json' }
+      : undefined;
+
+    const initialResponse = await this.fetchImpl(url, {
+      method,
+      body: replayBody,
+      headers: requestHeaders,
+    }).catch((error) => ({ error }));
+
+    if (initialResponse?.error) {
+      return {
+        ok: false,
+        errorResult: {
+          status: 'failed',
+          code: 'provider_request_failed',
+          message: initialResponse.error.message || 'Failed to reach the payment provider.',
+          readiness,
+        },
+      };
+    }
+
+    if (initialResponse.status !== 402) {
+      const responseText = await initialResponse.text().catch(() => '');
+      const data = parseJsonOutput(responseText);
+
+      if (!initialResponse.ok) {
+        return {
+          ok: false,
+          errorResult: {
+            status: 'failed',
+            code: `provider_http_${initialResponse.status}`,
+            message: describeProviderResponse(data ?? responseText, `The payment provider returned HTTP ${initialResponse.status}.`),
+            readiness,
+            httpStatus: initialResponse.status,
+            response: data ?? responseText,
+          },
+        };
+      }
+
+      if (!data) {
+        return {
+          ok: false,
+          errorResult: {
+            status: 'failed',
+            code: 'provider_response_invalid_json',
+            message: 'The payment provider returned a non-JSON response.',
+            readiness,
+          },
+        };
+      }
+
+      return { ok: true, data };
+    }
+
+    const responseText = await initialResponse.text().catch(() => '');
+    const { decoded } = decode402Challenge(initialResponse, responseText);
+    if (!decoded || !Array.isArray(decoded.accepts) || decoded.accepts.length === 0) {
+      return {
+        ok: false,
+        errorResult: {
+          status: 'failed',
+          code: 'x402_payload_invalid',
+          message: 'The payment provider returned an invalid x402 challenge.',
+          readiness,
+        },
+      };
+    }
+
+    const chainSelector = chainToOnchainosSelector(
+      decoded.accepts[0]?.network
+      || walletScope?.chainId
+      || readiness?.config?.chainId
+      || null,
+    );
+    const selection = this.ensureManagedWalletSelection({
+      wallet,
+      walletScope,
+      readiness,
+      chainSelector,
+    });
+    if (!selection.ok) {
+      return {
+        ok: false,
+        errorResult: {
+          status: 'failed',
+          code: 'onchainos_wallet_login_failed',
+          message: selection.error?.message || 'Unable to log in to the OnchainOS wallet session.',
+          readiness,
+        },
+      };
+    }
+
+    const signResult = this.signX402Payment({
+      accepts: decoded.accepts,
+      chainSelector,
+      fromAddress: selection.wallet?.fundingAddress || normalizeAddress(wallet) || null,
+    });
+    if (!signResult.ok) {
+      return {
+        ok: false,
+        errorResult: {
+          status: 'failed',
+          code: 'x402_signing_failed',
+          message: signResult.error?.message || 'OnchainOS x402 signing failed.',
+          readiness,
+        },
+      };
+    }
+
+    const selectedAccepted = getSelectedAcceptedEntry(decoded.accepts, signResult.data);
+    if (!selectedAccepted) {
+      return {
+        ok: false,
+        errorResult: {
+          status: 'failed',
+          code: 'x402_acceptance_missing',
+          message: 'The payment provider did not provide a usable accepts entry.',
+          readiness,
+        },
+      };
+    }
+
+    if (signResult.data.sessionCert) {
+      selectedAccepted.extra = {
+        ...(selectedAccepted.extra || {}),
+        sessionCert: signResult.data.sessionCert,
+      };
+    }
+
+    const payment = buildX402PaymentPayload({
+      decoded,
+      signResult: signResult.data,
+      selectedAccepted,
+    });
+
+    const replayHeaders = {
+      [payment.headerName]: encodeBase64Json(payment.payload),
+    };
+    const replayResponse = await this.fetchImpl(url, {
+      method,
+      body: replayBody,
+      headers: requestHeaders
+        ? {
+            ...requestHeaders,
+            ...replayHeaders,
+          }
+        : replayHeaders,
+    }).catch((error) => ({ error }));
+
+    if (replayResponse?.error) {
+      return {
+        ok: false,
+        errorResult: {
+          status: 'failed',
+          code: 'x402_replay_failed',
+          message: replayResponse.error.message || 'Failed to replay the x402 request.',
+          readiness,
+        },
+      };
+    }
+
+    const replayText = await replayResponse.text().catch(() => '');
+    const data = parseJsonOutput(replayText);
+
+    if (replayResponse.status === 402) {
+      return {
+        ok: false,
+        errorResult: {
+          status: 'failed',
+          code: 'x402_payment_rejected',
+          message: 'The payment provider rejected the payment proof.',
+          readiness,
+          response: data ?? replayText,
+        },
+      };
+    }
+
+    if (!replayResponse.ok) {
+      return {
+        ok: false,
+        errorResult: {
+          status: 'failed',
+          code: `provider_http_${replayResponse.status}`,
+          message: describeProviderResponse(data ?? replayText, `The payment provider returned HTTP ${replayResponse.status} after payment replay.`),
+          readiness,
+          httpStatus: replayResponse.status,
+          response: data ?? replayText,
+        },
+      };
+    }
+
+    if (!data) {
+      return {
+        ok: false,
+        errorResult: {
+          status: 'failed',
+          code: 'provider_response_invalid_json',
+          message: 'The payment provider returned a non-JSON response.',
+          readiness,
+        },
+      };
+    }
+
+    return { ok: true, data };
+  }
+
+  async executeX402DirectSpend({ item, walletScope, purchaseAttemptId, readiness }) {
+    const targetUrl = normalizeTargetUrl(item.paymentTargetUrl);
+    if (!targetUrl) {
+      return {
+        status: 'live_unconfigured',
+        code: 'x402_target_missing',
+        message: `Live spend is enabled for ${item.normalizedTitle}, but no x402 payment target URL is configured for this item.`,
+        readiness,
+      };
+    }
+
+    const method = String(item.paymentTargetMethod || 'GET').trim().toUpperCase();
+    const body = item.paymentTargetBody ?? null;
+    const replayBody = typeof body === 'string' || body === null ? body : JSON.stringify(body);
+    const initialResponse = await this.fetchImpl(targetUrl, {
+      method,
+      body: replayBody,
+      headers: typeof body === 'object' && body !== null
+        ? { 'Content-Type': 'application/json' }
+        : undefined,
+    }).catch((error) => ({ error }));
+
+    if (initialResponse?.error) {
+      return {
+        status: 'failed',
+        code: 'x402_request_failed',
+        message: initialResponse.error.message || 'Failed to reach the x402 target.',
+        readiness,
+      };
+    }
+
+    if (initialResponse.status !== 402) {
+      const responseText = await initialResponse.text().catch(() => '');
+      const responseData = parseJsonOutput(responseText) ?? responseText;
+
+      if (!initialResponse.ok) {
+        return {
+          status: 'failed',
+          code: `provider_http_${initialResponse.status}`,
+          message: describeProviderResponse(
+            responseData,
+            `The x402 target returned HTTP ${initialResponse.status} before issuing a payment challenge.`,
+          ),
+          readiness,
+          response: responseData,
+        };
+      }
+
+      return {
+        status: 'succeeded',
+        finalPrice: Number(item.currentPrice ?? item.targetPrice ?? 0),
+        externalRef: purchaseAttemptId || targetUrl,
+        provider: 'onchainos_x402',
+        response: responseData,
+        readiness,
+      };
+    }
+
+    const responseText = await initialResponse.text().catch(() => '');
+    const { decoded } = decode402Challenge(initialResponse, responseText);
+    if (!decoded || !Array.isArray(decoded.accepts) || decoded.accepts.length === 0) {
+      return {
+        status: 'failed',
+        code: 'x402_payload_invalid',
+        message: `The x402 target for ${item.normalizedTitle} returned an invalid payment challenge.`,
+        readiness,
+      };
+    }
+
+    const chainSelector = chainToOnchainosSelector(
+      decoded.accepts[0]?.network
+      || walletScope?.chainId
+      || readiness?.config?.chainId
+      || null,
+    );
+    const selection = this.ensureManagedWalletSelection({
+      wallet: this.getWalletReference(walletScope, readiness),
+      walletScope,
+      readiness,
+      chainSelector,
+    });
+    if (!selection.ok) {
+      return {
+        status: 'failed',
+        code: 'onchainos_wallet_login_failed',
+        message: selection.error?.message || 'Unable to log in to the OnchainOS wallet session.',
+        readiness,
+      };
+    }
+
+    const signResult = this.signX402Payment({
+      accepts: decoded.accepts,
+      chainSelector,
+      fromAddress: selection.wallet?.fundingAddress || normalizeAddress(walletScope?.fundingAddress) || null,
+    });
+    if (!signResult.ok) {
+      return {
+        status: 'failed',
+        code: 'x402_signing_failed',
+        message: signResult.error?.message || 'OnchainOS x402 signing failed.',
+        readiness,
+      };
+    }
+
+    const selectedAccepted = getSelectedAcceptedEntry(decoded.accepts, signResult.data);
+    if (!selectedAccepted) {
+      return {
+        status: 'failed',
+        code: 'x402_acceptance_missing',
+        message: `The x402 target for ${item.normalizedTitle} did not provide a usable accepts entry.`,
+        readiness,
+      };
+    }
+
+    if (signResult.data.sessionCert) {
+      selectedAccepted.extra = {
+        ...(selectedAccepted.extra || {}),
+        sessionCert: signResult.data.sessionCert,
+      };
+    }
+
+    const payment = buildX402PaymentPayload({
+      decoded,
+      signResult: signResult.data,
+      selectedAccepted,
+    });
+
+    const replayHeaders = {
+      [payment.headerName]: encodeBase64Json(payment.payload),
+    };
+    const replayResponse = await this.fetchImpl(targetUrl, {
+      method,
+      body: replayBody,
+      headers: typeof body === 'object' && body !== null
+        ? {
+            'Content-Type': 'application/json',
+            ...replayHeaders,
+          }
+        : replayHeaders,
+    }).catch((error) => ({ error }));
+
+    if (replayResponse?.error) {
+      return {
+        status: 'failed',
+        code: 'x402_replay_failed',
+        message: replayResponse.error.message || 'Failed to replay the x402 request.',
+        readiness,
+      };
+    }
+
+    const replayText = await replayResponse.text().catch(() => '');
+    const replayData = parseJsonOutput(replayText) ?? replayText;
+
+    if (replayResponse.status === 402) {
+      return {
+        status: 'failed',
+        code: 'x402_payment_rejected',
+        message: `The x402 target for ${item.normalizedTitle} rejected the payment proof.`,
+        readiness,
+        response: replayData,
+      };
+    }
+
+    if (!replayResponse.ok) {
+      return {
+        status: 'failed',
+        code: `provider_http_${replayResponse.status}`,
+        message: describeProviderResponse(
+          replayData,
+          `The x402 target returned HTTP ${replayResponse.status} after payment replay.`,
+        ),
+        readiness,
+        response: replayData,
+      };
+    }
+
+    return {
+      status: 'succeeded',
+      finalPrice: Number(item.currentPrice ?? item.targetPrice ?? 0),
+      externalRef: purchaseAttemptId || targetUrl,
+      provider: 'onchainos_x402',
+      response: replayData,
+      readiness,
+    };
+  }
 }
 
 export function createPaymentAdapterFromEnv(env = process.env) {
+  const provider = resolveSpendProvider(env);
+  if (provider === 'okx') {
+    return new OkxOnchainOsPaymentAdapter({ env });
+  }
+
   return new OwsCliPaymentAdapter({ env });
 }

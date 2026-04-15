@@ -56,6 +56,15 @@ function toXmtpRecipient(intent = {}) {
   };
 }
 
+function buildXmtpMessage(intent = {}) {
+  const secureMessage = String(intent.metadata?.secureDelivery?.xmtpMessage ?? '').trim();
+  if (secureMessage) return secureMessage;
+
+  const title = String(intent.title ?? '').trim();
+  const message = String(intent.message ?? '').trim();
+  return [title, message].filter(Boolean).join('\n\n') || 'WANT! update';
+}
+
 export function resolveNotificationDispatchReadiness(env = process.env) {
   const explicitChannels = uniqueChannels(parseChannels(env.WORKER_NOTIFICATION_CHANNELS));
   const allowInApp = parseBool(env.WORKER_NOTIFICATION_IN_APP_ENABLED, true);
@@ -252,7 +261,7 @@ export class XmtpNotificationAdapter extends NoopNotificationAdapter {
             identifier: recipient.address,
             identifierKind: this.xmtpIdentifierKind?.Ethereum ?? 'Ethereum',
           });
-      const messageId = await conversation.sendText(intent.message);
+      const messageId = await conversation.sendText(buildXmtpMessage(intent));
 
       return {
         ...base,

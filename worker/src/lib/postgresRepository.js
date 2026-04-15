@@ -18,6 +18,47 @@ function toNumber(value, fallback = 0) {
   return Number.isFinite(next) ? next : fallback;
 }
 
+function normalizeValue(value) {
+  if (value === null || value === undefined) return null;
+  const next = String(value).trim();
+  return next.length > 0 ? next : null;
+}
+
+function normalizeProvider(value) {
+  const next = normalizeValue(value);
+  return next ? next.toLowerCase() : null;
+}
+
+function normalizeWalletContextPatch(patch = {}) {
+  const walletId = normalizeValue(patch.walletId ?? patch.owsWalletId);
+  const apiCredentialId = normalizeValue(patch.apiCredentialId ?? patch.agentApiKeyId);
+  const walletProvider = normalizeProvider(patch.walletProvider ?? patch.walletMode);
+
+  return {
+    ...patch,
+    walletProvider,
+    walletId,
+    apiCredentialId,
+    owsWalletId: walletId,
+    agentApiKeyId: apiCredentialId,
+  };
+}
+
+function normalizeWishlistItemPatch(patch = {}) {
+  const walletId = normalizeValue(patch.walletId ?? patch.owsWalletId);
+  const apiCredentialId = normalizeValue(patch.apiCredentialId ?? patch.agentApiKeyId);
+  const walletProvider = normalizeProvider(patch.walletProvider ?? patch.walletMode);
+
+  return {
+    ...patch,
+    walletProvider,
+    walletId,
+    apiCredentialId,
+    owsWalletId: walletId,
+    agentApiKeyId: apiCredentialId,
+  };
+}
+
 function sslConfigFromEnv() {
   if (process.env.POSTGRES_SSL === 'disable' || process.env.PGSSLMODE === 'disable') {
     return false;
@@ -63,6 +104,9 @@ function fromWalletContextRow(row) {
   return row
     ? {
         userId: row.user_id,
+        walletProvider: row.wallet_provider || row.wallet_mode || null,
+        walletId: row.wallet_id || row.ows_wallet_id || null,
+        apiCredentialId: row.api_credential_id || row.agent_api_key_id || null,
         owsWalletId: row.ows_wallet_id,
         agentApiKeyId: row.agent_api_key_id,
         walletName: row.wallet_name,
@@ -106,6 +150,10 @@ function fromWishlistItemRow(row) {
     paymentRail: row.payment_rail,
     paymentTargetUrl: row.payment_target_url,
     executionMode: row.execution_mode,
+    walletProvider: row.wallet_provider || row.wallet_mode || null,
+    walletId: row.wallet_id || row.ows_wallet_id || null,
+    apiCredentialId: row.api_credential_id || row.agent_api_key_id || null,
+    agentApiKeyId: row.agent_api_key_id || row.api_credential_id || null,
     fallbackProvider: row.fallback_provider,
     fallbackProductType: row.fallback_product_type,
     fallbackProductId: row.fallback_product_id,
@@ -113,7 +161,7 @@ function fromWishlistItemRow(row) {
     fallbackCountry: row.fallback_country,
     x402Required: row.x402_required,
     mppRequired: row.mpp_required,
-    owsWalletId: row.ows_wallet_id,
+    owsWalletId: row.ows_wallet_id || row.wallet_id || null,
     treasuryAsset: row.treasury_asset,
     monitoringEnabled: row.monitoring_enabled,
     availabilityStatus: row.availability_status,
@@ -124,8 +172,6 @@ function fromWishlistItemRow(row) {
     finalApprovalRequired: row.final_approval_required,
     finalApprovalStatus: row.final_approval_status,
     clarificationStatus: row.clarification_status,
-    finalApprovalRequired: row.final_approval_required,
-    finalApprovalStatus: row.final_approval_status,
     approvalStatus: row.approval_status,
     approvedAt: row.approved_at,
     missingFields: parseJson(row.missing_fields_json, []),
@@ -244,6 +290,8 @@ export class PostgresWorkerRepository {
     this.client = client ?? this.pool;
     this.defaultUserId = defaultUserId;
     this.backend = 'postgres';
+    this.walletContextColumnSupport = null;
+    this.wishlistItemColumnSupport = null;
   }
 
   async initialize() {
@@ -258,6 +306,64 @@ export class PostgresWorkerRepository {
 
   async query(text, params = []) {
     return this.client.query(text, params);
+  }
+
+  async getWalletContextColumnSupport() {
+    if (this.walletContextColumnSupport) {
+      return this.walletContextColumnSupport;
+    }
+
+    try {
+      const { rows } = await this.query(
+        `select column_name
+         from information_schema.columns
+         where table_schema = current_schema()
+           and table_name = 'wallet_contexts'`,
+      );
+      const columns = new Set(rows.map((row) => String(row.column_name || '').toLowerCase()));
+      this.walletContextColumnSupport = {
+        walletProvider: columns.has('wallet_provider'),
+        walletId: columns.has('wallet_id'),
+        apiCredentialId: columns.has('api_credential_id'),
+      };
+    } catch {
+      this.walletContextColumnSupport = {
+        walletProvider: false,
+        walletId: false,
+        apiCredentialId: false,
+      };
+    }
+
+    return this.walletContextColumnSupport;
+  }
+
+  async getWishlistItemColumnSupport() {
+    if (this.wishlistItemColumnSupport) {
+      return this.wishlistItemColumnSupport;
+    }
+
+    try {
+      const { rows } = await this.query(
+        `select column_name
+         from information_schema.columns
+         where table_schema = current_schema()
+           and table_name = 'wishlist_items'`,
+      );
+      const columns = new Set(rows.map((row) => String(row.column_name || '').toLowerCase()));
+      this.wishlistItemColumnSupport = {
+        walletProvider: columns.has('wallet_provider'),
+        walletId: columns.has('wallet_id'),
+        apiCredentialId: columns.has('api_credential_id'),
+      };
+    } catch {
+      this.wishlistItemColumnSupport = {
+        walletProvider: false,
+        walletId: false,
+        apiCredentialId: false,
+      };
+    }
+
+    return this.wishlistItemColumnSupport;
   }
 
   async claimDueJobs({ workerId, now, limit }) {
@@ -354,44 +460,78 @@ export class PostgresWorkerRepository {
     const current = await this.getWalletContext(userId);
     if (!current) return null;
 
+    const normalizedPatch = normalizeWalletContextPatch(patch);
     const next = {
       ...current,
-      ...patch,
+      ...normalizedPatch,
       userId,
       updatedAt: new Date().toISOString(),
     };
+    const columnSupport = await this.getWalletContextColumnSupport();
+    const assignments = [];
+    const params = [userId];
+    let parameterIndex = 2;
+
+    if (columnSupport.walletProvider) {
+      assignments.push(`wallet_provider = $${parameterIndex}`);
+      params.push(next.walletProvider);
+      parameterIndex += 1;
+    }
+
+    if (columnSupport.walletId) {
+      assignments.push(`wallet_id = $${parameterIndex}`);
+      params.push(next.walletId);
+      parameterIndex += 1;
+    }
+
+    if (columnSupport.apiCredentialId) {
+      assignments.push(`api_credential_id = $${parameterIndex}`);
+      params.push(next.apiCredentialId);
+      parameterIndex += 1;
+    }
+
+    assignments.push(`ows_wallet_id = $${parameterIndex}`);
+    params.push(next.owsWalletId);
+    parameterIndex += 1;
+    assignments.push(`agent_api_key_id = $${parameterIndex}`);
+    params.push(next.agentApiKeyId);
+    parameterIndex += 1;
+    assignments.push(`wallet_name = $${parameterIndex}`);
+    params.push(next.walletName);
+    parameterIndex += 1;
+    assignments.push(`wallet_secret = $${parameterIndex}`);
+    params.push(next.walletSecret);
+    parameterIndex += 1;
+    assignments.push(`wallet_secret_kind = $${parameterIndex}`);
+    params.push(next.walletSecretKind);
+    parameterIndex += 1;
+    assignments.push(`funding_address = $${parameterIndex}`);
+    params.push(next.fundingAddress);
+    parameterIndex += 1;
+    assignments.push(`chain_id = $${parameterIndex}`);
+    params.push(next.chainId);
+    parameterIndex += 1;
+    assignments.push(`treasury_asset = $${parameterIndex}`);
+    params.push(next.treasuryAsset);
+    parameterIndex += 1;
+    assignments.push(`last_known_balance = $${parameterIndex}`);
+    params.push(next.lastKnownBalance);
+    parameterIndex += 1;
+    assignments.push(`available_balance = $${parameterIndex}`);
+    params.push(next.availableBalance);
+    parameterIndex += 1;
+    assignments.push(`last_synced_at = $${parameterIndex}`);
+    params.push(next.lastSyncedAt);
+    parameterIndex += 1;
+    assignments.push(`updated_at = $${parameterIndex}`);
+    params.push(next.updatedAt);
 
     const { rows } = await this.query(
       `update wallet_contexts set
-         ows_wallet_id = $2,
-         agent_api_key_id = $3,
-         wallet_name = $4,
-         wallet_secret = $5,
-         wallet_secret_kind = $6,
-         funding_address = $7,
-         chain_id = $8,
-         treasury_asset = $9,
-         last_known_balance = $10,
-         available_balance = $11,
-         last_synced_at = $12,
-         updated_at = $13
+         ${assignments.join(',\n         ')}
        where user_id = $1
        returning *`,
-      [
-        userId,
-        next.owsWalletId,
-        next.agentApiKeyId,
-        next.walletName,
-        next.walletSecret,
-        next.walletSecretKind,
-        next.fundingAddress,
-        next.chainId,
-        next.treasuryAsset,
-        next.lastKnownBalance,
-        next.availableBalance,
-        next.lastSyncedAt,
-        next.updatedAt,
-      ],
+      params,
     );
 
     return rows[0] ? fromWalletContextRow(rows[0]) : null;
@@ -409,105 +549,86 @@ export class PostgresWorkerRepository {
     const current = await this.getWishlistItem({ userId, itemId });
     if (!current) return null;
 
+    const normalizedPatch = normalizeWishlistItemPatch(patch);
     const next = {
       ...current,
-      ...patch,
+      ...normalizedPatch,
       userId,
       updatedAt: new Date().toISOString(),
     };
+    const columnSupport = await this.getWishlistItemColumnSupport();
+    const assignments = [];
+    const params = [userId, itemId];
+    let parameterIndex = 3;
+
+    const pushAssignment = (column, value) => {
+      assignments.push(`${column} = $${parameterIndex}`);
+      params.push(value);
+      parameterIndex += 1;
+    };
+
+    pushAssignment('source_type', next.sourceType);
+    pushAssignment('source_url', next.sourceUrl);
+    pushAssignment('source_asset_url', next.sourceAssetUrl);
+    pushAssignment('merchant', next.merchant);
+    pushAssignment('normalized_title', next.normalizedTitle);
+    pushAssignment('current_price', next.currentPrice);
+    pushAssignment('target_price', next.targetPrice);
+    pushAssignment('image_url', next.imageUrl);
+    pushAssignment('currency', next.currency);
+    pushAssignment('product_type', next.productType);
+    pushAssignment('confidence_score', next.confidenceScore);
+    pushAssignment('desired_variant_json', JSON.stringify(next.desiredVariant ?? {}));
+    pushAssignment('selected_variant_json', JSON.stringify(next.selectedVariant ?? {}));
+    pushAssignment('funded_amount', next.fundedAmount);
+    pushAssignment('reserved_amount', next.reservedAmount);
+    pushAssignment('funding_goal', next.fundingGoal);
+    pushAssignment('max_price', next.maxPrice);
+    pushAssignment('priority', next.priority);
+    pushAssignment('auto_buy_enabled', next.autoBuyEnabled);
+    pushAssignment('payment_rail', next.paymentRail);
+    pushAssignment('payment_target_url', next.paymentTargetUrl);
+    pushAssignment('execution_mode', next.executionMode);
+    pushAssignment('fallback_provider', next.fallbackProvider);
+    pushAssignment('fallback_product_type', next.fallbackProductType);
+    pushAssignment('fallback_product_id', next.fallbackProductId);
+    pushAssignment('fallback_search_query', next.fallbackSearchQuery);
+    pushAssignment('fallback_country', next.fallbackCountry);
+    pushAssignment('x402_required', next.x402Required);
+    pushAssignment('mpp_required', next.mppRequired);
+
+    if (columnSupport.walletProvider) {
+      pushAssignment('wallet_provider', next.walletProvider);
+    }
+
+    if (columnSupport.walletId) {
+      pushAssignment('wallet_id', next.walletId);
+    }
+
+    if (columnSupport.apiCredentialId) {
+      pushAssignment('api_credential_id', next.apiCredentialId);
+    }
+
+    pushAssignment('ows_wallet_id', next.owsWalletId);
+    pushAssignment('treasury_asset', next.treasuryAsset);
+    pushAssignment('monitoring_enabled', next.monitoringEnabled);
+    pushAssignment('availability_status', next.availabilityStatus);
+    pushAssignment('last_checked_price', next.lastCheckedPrice);
+    pushAssignment('last_checked_at', next.lastCheckedAt);
+    pushAssignment('last_checked_availability', next.lastCheckedAvailability);
+    pushAssignment('status', next.status);
+    pushAssignment('final_approval_required', next.finalApprovalRequired);
+    pushAssignment('final_approval_status', next.finalApprovalStatus);
+    pushAssignment('clarification_status', next.clarificationStatus);
+    pushAssignment('missing_fields_json', JSON.stringify(next.missingFields ?? []));
+    pushAssignment('updated_at', next.updatedAt);
 
     const { rows } = await this.query(
       `update wishlist_items set
-        source_type = $3,
-        source_url = $4,
-        source_asset_url = $5,
-        merchant = $6,
-        normalized_title = $7,
-        current_price = $8,
-        target_price = $9,
-        image_url = $10,
-        currency = $11,
-        product_type = $12,
-        confidence_score = $13,
-        desired_variant_json = $14::jsonb,
-        selected_variant_json = $15::jsonb,
-        funded_amount = $16,
-        reserved_amount = $17,
-        funding_goal = $18,
-        max_price = $19,
-        priority = $20,
-        auto_buy_enabled = $21,
-        payment_rail = $22,
-        payment_target_url = $23,
-        execution_mode = $24,
-        fallback_provider = $25,
-        fallback_product_type = $26,
-        fallback_product_id = $27,
-        fallback_search_query = $28,
-        fallback_country = $29,
-        x402_required = $30,
-        mpp_required = $31,
-        ows_wallet_id = $32,
-        treasury_asset = $33,
-        monitoring_enabled = $34,
-        availability_status = $35,
-        last_checked_price = $36,
-        last_checked_at = $37,
-        last_checked_availability = $38,
-        status = $39,
-        final_approval_required = $40,
-        final_approval_status = $41,
-        clarification_status = $42,
-        missing_fields_json = $43::jsonb,
-        updated_at = $44
+        ${assignments.join(',\n        ')}
        where user_id = $1 and id = $2
        returning *`,
-      [
-        userId,
-        itemId,
-        next.sourceType,
-        next.sourceUrl,
-        next.sourceAssetUrl,
-        next.merchant,
-        next.normalizedTitle,
-        next.currentPrice,
-        next.targetPrice,
-        next.imageUrl,
-        next.currency,
-        next.productType,
-        next.confidenceScore,
-        JSON.stringify(next.desiredVariant ?? {}),
-        JSON.stringify(next.selectedVariant ?? {}),
-        next.fundedAmount,
-        next.reservedAmount,
-        next.fundingGoal,
-        next.maxPrice,
-        next.priority,
-        next.autoBuyEnabled,
-        next.paymentRail,
-        next.paymentTargetUrl,
-        next.executionMode,
-        next.fallbackProvider,
-        next.fallbackProductType,
-        next.fallbackProductId,
-        next.fallbackSearchQuery,
-        next.fallbackCountry,
-        next.x402Required,
-        next.mppRequired,
-        next.owsWalletId,
-        next.treasuryAsset,
-        next.monitoringEnabled,
-        next.availabilityStatus,
-        next.lastCheckedPrice,
-        next.lastCheckedAt,
-        next.lastCheckedAvailability,
-        next.status,
-        next.finalApprovalRequired,
-        next.finalApprovalStatus,
-        next.clarificationStatus,
-        JSON.stringify(next.missingFields ?? []),
-        next.updatedAt,
-      ],
+      params,
     );
 
     return rows[0] ? fromWishlistItemRow(rows[0]) : null;

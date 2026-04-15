@@ -12,11 +12,12 @@ const baseProfile = {
 
 const baseWallet = {
   userId: 'demo-user',
+  walletProvider: 'okx',
   owsWalletId: 'ows-demo-wallet',
   agentApiKeyId: 'ows_key_demo_shopper',
-  chainId: 'base:mainnet',
+  chainId: 'eip155:196',
   treasuryAsset: 'USDC',
-  fundingAddress: 'treasury-demo-address',
+  fundingAddress: '0x1234567890abcdef1234567890abcdef12345678',
   availableBalance: 120,
 };
 
@@ -153,7 +154,10 @@ test('wallet scope mismatches keep items out of the queue', () => {
     items: [
       createItem({
         id: 'item-scope-mismatch',
-        owsWalletId: 'ows-other-wallet',
+        walletId: 'ows-other-wallet',
+        owsWalletId: 'ows-demo-wallet',
+        apiCredentialId: 'ows_key_demo_shopper',
+        agentApiKeyId: 'ows_key_demo_shopper',
         treasuryAsset: 'RLUSD',
         priority: 1,
       }),
@@ -162,6 +166,27 @@ test('wallet scope mismatches keep items out of the queue', () => {
 
   assert.equal(selection.item, null);
   assert.equal(selection.reason, 'no_eligible_items');
+});
+
+test('canonical wallet identity fields override legacy aliases for selection', () => {
+  const selection = selectCandidateItem({
+    profile: baseProfile,
+    walletContext: baseWallet,
+    items: [
+      createItem({
+        id: 'item-canonical-scope',
+        walletId: 'ows-demo-wallet',
+        owsWalletId: 'ows-other-wallet',
+        apiCredentialId: 'ows_key_demo_shopper',
+        agentApiKeyId: 'ows_key_other_shopper',
+        walletProvider: 'okx',
+        priority: 1,
+      }),
+    ],
+  });
+
+  assert.equal(selection.item.id, 'item-canonical-scope');
+  assert.equal(selection.reason, 'priority_queue_selected');
 });
 
 test('items awaiting final approval are not auto-selected', () => {
