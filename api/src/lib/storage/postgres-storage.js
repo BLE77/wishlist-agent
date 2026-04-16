@@ -323,6 +323,18 @@ export class PostgresStorage {
         add column if not exists provisioned_at timestamptz
     `);
     await this.query(`
+      alter table if exists wallet_contexts
+        alter column ows_wallet_id drop not null
+    `).catch(() => {});
+    await this.query(`
+      alter table if exists wallet_contexts
+        alter column ows_policy_id drop not null
+    `).catch(() => {});
+    await this.query(`
+      alter table if exists wallet_contexts
+        alter column agent_api_key_id drop not null
+    `).catch(() => {});
+    await this.query(`
       alter table if exists profiles
         add column if not exists auth_wallet_address text
     `);

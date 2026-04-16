@@ -2,22 +2,27 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import './App.css';
 
 function resolveApiBase() {
-  const configured = String(import.meta.env.VITE_API_URL || '').trim();
-  if (configured) return configured.replace(/\/$/, '');
-
   if (typeof window !== 'undefined') {
-    const { hostname, origin } = window.location;
+    const { hostname, protocol } = window.location;
+
+    // Local dev
     if (hostname === 'localhost' || hostname === '127.0.0.1') {
       return 'http://localhost:8787';
     }
 
-    if (hostname.endsWith('.railway.app')) {
-      return origin.replace(/\/$/, '');
+    // Railway default domain — map frontend-* → api-*
+    if (hostname.includes('frontend-production') || hostname.endsWith('.railway.app')) {
+      return 'https://api-production-bd10.up.railway.app';
     }
 
-    return null;
+    // Custom domain — prefer api.<root-domain>
+    const parts = hostname.split('.');
+    const rootDomain = parts.length >= 2 ? parts.slice(-2).join('.') : hostname;
+    return `${protocol}//api.${rootDomain}`;
   }
 
+  const configured = String(import.meta.env.VITE_API_URL || '').trim();
+  if (configured) return configured.replace(/\/$/, '');
   return 'http://localhost:8787';
 }
 
@@ -63,6 +68,7 @@ const DEFAULT_PROFILE = {
   xmtpInboxId: '',
   phoneNumber: '',
   surpriseModeEnabled: false,
+  autoBuyEnabled: false,
   shareSlug: 'wishlist-agent',
 };
 
@@ -104,6 +110,7 @@ function normalizeProfile(profile = {}) {
       ?? profile.surprise_mode_enabled
       ?? notificationPreferences.surpriseMode
       ?? false,
+    autoBuyEnabled: profile.autoBuyEnabled ?? profile.auto_buy_enabled ?? false,
     shareSlug: profile.shareSlug || profile.share_slug || 'wishlist-agent',
   };
 }
@@ -133,41 +140,166 @@ function filenameToTitle(filename = '') {
     .trim();
 }
 
-function buildClarificationQuestions({ intakeMode, preview, profile }) {
+function humanizeEventType(eventType = '') {
+  const map = {
+    profile_updated: 'Profile saved',
+    wallet_authenticated: 'Wallet connected',
+    item_created: 'Item added',
+    item_confirmed: 'Item confirmed',
+    treasury_balance_detected: 'Treasury deposit detected',
+    treasury_funding_reconciled: 'Treasury funded',
+    wallet_sync_reconciled: 'Wallet synced',
+    purchase_succeeded: 'Purchase completed',
+    purchase_failed: 'Purchase failed',
+    policy_denied: 'Blocked by policy',
+    execution_requested: 'Purchase started',
+    gift_card_fallback_procured: 'Gift card purchased',
+    prepaid_card_fallback_procured: 'Prepaid card purchased',
+    item_approved: 'Item approved',
+    item_focused: 'Item focused',
+  };
+  if (map[eventType]) return map[eventType];
+  // Fallback: convert snake_case to Title Case
+  return String(eventType || '')
+    .split('_')
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
+function detectProductCategory(title = '') {
+  const t = String(title || '').toLowerCase();
+  if (/phone case|case for|iphone case|galaxy case|airpods case|watch band/.test(t)) return 'phone_case';
+  if (/shoes?|sneakers?|dunk|boots?|heels?|sandals?/.test(t)) return 'footwear';
+  if (/t-shirt|tshirt|hoodie|sweater|jeans|pants|jacket|coat|dress|shirt|shorts|leggings|socks/.test(t)) return 'clothing';
+  if (/hat|cap|beanie|headband|wristband|belt|scarf|gloves/.test(t)) return 'accessory';
+  if (/headphones?|earbuds?|speaker|charger|cable|adapter|keyboard|mouse|airpods/.test(t)) return 'electronics';
+  if (/book|novel|textbook|kindle/.test(t)) return 'book';
+  if (/gift card|egift|e-gift/.test(t)) return 'gift_card';
+  return 'generic';
+}
+
+function buildClarificationQuestions({ intakeMode, preview }) {
   if (!preview) return [];
 
+  // If the URL already identifies a specific variant (Shopify ?variant=, Amazon ASIN, Target A-code, etc.)
+  // we already know exactly what the user wants — no questions needed.
+  if (preview.variant?.variantId) {
+    return [];
+  }
+
   const questions = [];
-  const defaultSize = profile?.jeansSize || DEFAULT_PROFILE.jeansSize;
+  const category = detectProductCategory(preview.normalizedTitle || preview.title);
 
   if (intakeMode === 'screenshot' || !preview.normalizedTitle) {
     questions.push({
       id: 'variantNote',
-      title: 'Which exact item should I save?',
-      detail: 'Screenshots can hide the product title or SKU. Add the exact name or variant if you have it.',
+      title: 'Which exact item?',
+      detail: 'Paste the exact name or SKU if you have it.',
+      placeholder: 'e.g. Nike Dunk Low, Size 11, Black',
     });
   }
 
   if (!preview.currentPrice) {
     questions.push({
       id: 'budget',
-      title: 'What budget should I protect?',
-      detail: 'I could not confirm the listing price. Set the reserve and max price before the agent can auto-buy.',
+      title: 'What max price should I protect?',
+      detail: 'I could not confirm the listing price.',
+      placeholder: '50',
+      type: 'number',
     });
   }
 
-  if (!preview.detectedSize) {
+  // Category-specific questions
+  if (category === 'phone_case') {
+    if (!preview.detectedColor) {
+      questions.push({
+        id: 'color',
+        title: 'What color?',
+        detail: 'Pick the case color you want.',
+        placeholder: 'Pink, black, clear, etc.',
+        fieldKey: 'color',
+      });
+    }
+    questions.push({
+      id: 'variantNote',
+      title: 'Which phone model?',
+      detail: 'Make sure I grab the right size case.',
+      placeholder: 'iPhone 17 Pro Max, Galaxy S24, etc.',
+      fieldKey: 'variantNote',
+    });
+  } else if (category === 'footwear' || category === 'clothing') {
+    // Always ask for size — backend scraper is unreliable about detecting the right size
     questions.push({
       id: 'size',
-      title: 'Is the size right?',
-      detail: `I prefilled ${defaultSize} from your profile. Change it if this item needs a different fit.`,
+      title: 'What size?',
+      detail: category === 'footwear' ? 'Shoe size (US).' : 'Clothing size (S, M, L, XL, etc).',
+      placeholder: category === 'footwear' ? '11' : 'M',
+      fieldKey: 'size',
     });
-  }
-
-  if (!preview.detectedColor) {
+    if (!preview.detectedColor) {
+      questions.push({
+        id: 'color',
+        title: 'What color?',
+        detail: 'Pick the color you want.',
+        placeholder: 'Black, white, blue, etc.',
+        fieldKey: 'color',
+      });
+    }
+  } else if (category === 'electronics') {
+    if (!preview.detectedColor) {
+      questions.push({
+        id: 'color',
+        title: 'Any color preference?',
+        detail: 'Skip if color does not matter.',
+        placeholder: 'Black, white, etc.',
+        fieldKey: 'color',
+        optional: true,
+      });
+    }
     questions.push({
-      id: 'color',
-      title: 'What color or finish matters?',
-      detail: 'If the exact variant matters, add the color now so the shopper agent does not guess.',
+      id: 'variantNote',
+      title: 'Any specific model/variant?',
+      detail: 'Storage size, connection type, etc.',
+      placeholder: 'e.g. 256GB, USB-C, Bluetooth',
+      fieldKey: 'variantNote',
+      optional: true,
+    });
+  } else if (category === 'accessory') {
+    if (!preview.detectedColor) {
+      questions.push({
+        id: 'color',
+        title: 'What color?',
+        detail: 'Pick the color you want.',
+        placeholder: 'Black, white, etc.',
+        fieldKey: 'color',
+      });
+    }
+  } else if (category === 'book') {
+    questions.push({
+      id: 'variantNote',
+      title: 'Hardcover, paperback, or digital?',
+      detail: 'Pick the format you want.',
+      placeholder: 'Paperback',
+      fieldKey: 'variantNote',
+    });
+  } else if (category === 'gift_card') {
+    questions.push({
+      id: 'budget',
+      title: 'Amount?',
+      detail: 'How much should the gift card be for?',
+      placeholder: '25',
+      type: 'number',
+      fieldKey: 'fundingGoal',
+    });
+  } else {
+    // Generic: just ask if any variant matters
+    questions.push({
+      id: 'variantNote',
+      title: 'Any specific variant?',
+      detail: 'Color, size, model — whatever matters. Leave blank if any version is fine.',
+      placeholder: 'e.g. red, large, 32GB',
+      fieldKey: 'variantNote',
+      optional: true,
     });
   }
 
@@ -1166,6 +1298,114 @@ async function requestWithFallback(primaryPath, fallbackPath, options = {}, requ
   return request(fallbackPath, options, requestOptions);
 }
 
+function AddressAutocomplete({ value, onChange, placeholder = 'Start typing your address...' }) {
+  const [query, setQuery] = useState(value || '');
+  const [suggestions, setSuggestions] = useState([]);
+  const [isOpen, setIsOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const debounceRef = useRef(null);
+  const containerRef = useRef(null);
+
+  useEffect(() => {
+    setQuery(value || '');
+  }, [value]);
+
+  useEffect(() => {
+    function handleClickOutside(event) {
+      if (containerRef.current && !containerRef.current.contains(event.target)) {
+        setIsOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  function handleInputChange(event) {
+    const next = event.target.value;
+    setQuery(next);
+    onChange(next);
+
+    if (debounceRef.current) window.clearTimeout(debounceRef.current);
+
+    if (next.trim().length < 3) {
+      setSuggestions([]);
+      setIsOpen(false);
+      return;
+    }
+
+    debounceRef.current = window.setTimeout(async () => {
+      setLoading(true);
+      try {
+        const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(next)}&format=json&addressdetails=1&limit=5&countrycodes=us`;
+        const response = await fetch(url, {
+          headers: { 'Accept': 'application/json' },
+        });
+        const data = await response.json();
+        setSuggestions(Array.isArray(data) ? data : []);
+        setIsOpen(true);
+      } catch {
+        setSuggestions([]);
+      } finally {
+        setLoading(false);
+      }
+    }, 400);
+  }
+
+  function handleSelect(suggestion) {
+    const addr = suggestion.address || {};
+    const parts = [
+      [addr.house_number, addr.road].filter(Boolean).join(' '),
+      addr.city || addr.town || addr.village || addr.hamlet,
+      addr.state,
+      addr.postcode,
+    ].filter(Boolean);
+    const formatted = parts.join(', ');
+    setQuery(formatted);
+    onChange(formatted);
+    setIsOpen(false);
+    setSuggestions([]);
+  }
+
+  return (
+    <div className="address-autocomplete" ref={containerRef}>
+      <input
+        type="text"
+        value={query}
+        onChange={handleInputChange}
+        onFocus={() => { if (suggestions.length > 0) setIsOpen(true); }}
+        placeholder={placeholder}
+        autoComplete="off"
+      />
+      {isOpen && (suggestions.length > 0 || loading) && (
+        <div className="address-suggestions">
+          {loading && <div className="address-suggestion-loading">Searching...</div>}
+          {suggestions.map((suggestion) => {
+            const addr = suggestion.address || {};
+            const primary = [addr.house_number, addr.road].filter(Boolean).join(' ')
+              || suggestion.display_name.split(',')[0];
+            const secondary = [
+              addr.city || addr.town || addr.village,
+              addr.state,
+              addr.postcode,
+            ].filter(Boolean).join(', ');
+            return (
+              <button
+                key={suggestion.place_id}
+                type="button"
+                className="address-suggestion"
+                onClick={() => handleSelect(suggestion)}
+              >
+                <strong>{primary}</strong>
+                <span>{secondary}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
   const [profile, setProfile] = useState(null);
   const [items, setItems] = useState([]);
@@ -1178,6 +1418,8 @@ export default function App() {
   const [localScreenshotItems, setLocalScreenshotItems] = useState(() => loadLocalScreenshotItems());
   const [fundAmounts, setFundAmounts] = useState({});
   const [reconcileForm, setReconcileForm] = useState({ amount: '', txHash: '' });
+  const [depositAmount, setDepositAmount] = useState('0.5');
+  const [pendingDeposit, setPendingDeposit] = useState(null); // { txHash, startBalance, submittedAt }
   const [error, setError] = useState('');
   const [busyAction, setBusyAction] = useState('');
   const [routeState] = useState(() => getRouteState());
@@ -1190,8 +1432,12 @@ export default function App() {
   const importPanelRef = useRef(null);
   const visibilityCopy = useMemo(() => getVisibilityCopy(profile || {}), [profile]);
   const walletConnected = Boolean(profile?.authWalletAddress);
+  const treasuryContext = routeState.isPublic
+    ? profile?.walletContext || null
+    : systemHealth?.walletContext || null;
+  const treasuryIntegration = systemHealth?.integrations?.treasury || null;
 
-  async function load() {
+  async function load({ skipProfile = false } = {}) {
     if (!routeState.isPublic) {
       const existingSessionToken = loadStoredSessionToken();
       if (existingSessionToken) {
@@ -1251,7 +1497,9 @@ export default function App() {
     ]);
 
     setSystemHealth(healthData);
-    setProfile(normalizeProfile(profileData));
+    if (!skipProfile) {
+      setProfile(normalizeProfile(profileData));
+    }
     setItems(sortByPriority(itemsData));
     setAuditLogs(auditData);
     setAuthRequired(false);
@@ -1265,7 +1513,7 @@ export default function App() {
     if (typeof window === 'undefined') return undefined;
 
     const intervalId = window.setInterval(() => {
-      load().catch(() => {});
+      load({ skipProfile: true }).catch(() => {});
     }, routeState.isPublic ? 30000 : 20000);
 
     return () => window.clearInterval(intervalId);
@@ -1278,11 +1526,42 @@ export default function App() {
     }
   }, [fundingReturn]);
 
+  // Aggressive polling while a deposit is pending
+  useEffect(() => {
+    if (!pendingDeposit) return undefined;
+
+    const currentBalance = Number(treasuryContext?.availableBalance || treasuryContext?.lastKnownBalance || 0);
+    if (currentBalance > pendingDeposit.startBalance + 0.000001) {
+      // Balance increased — deposit confirmed
+      const delta = currentBalance - pendingDeposit.startBalance;
+      setShareMessage(`Deposit confirmed! Treasury balance grew by $${delta.toFixed(2)}.`);
+      setPendingDeposit(null);
+      return undefined;
+    }
+
+    // Timeout after 3 minutes — give up polling
+    if (Date.now() - pendingDeposit.submittedAt > 180000) {
+      setPendingDeposit(null);
+      setShareMessage('Deposit is taking longer than expected. Balance will update on the next refresh.');
+      return undefined;
+    }
+
+    const pollId = window.setInterval(() => {
+      load({ skipProfile: true }).catch(() => {});
+    }, 3000);
+
+    return () => window.clearInterval(pollId);
+  }, [pendingDeposit, treasuryContext?.availableBalance, treasuryContext?.lastKnownBalance]);
+
   async function persistConfirmedItem(submission) {
     try {
+      const payload = {
+        ...submission,
+        finalApprovalRequired: !profile?.autoBuyEnabled,
+      };
       await request('/api/wishlist/items', {
         method: 'POST',
-        body: JSON.stringify(submission),
+        body: JSON.stringify(payload),
       });
 
       setPendingWalletSave(null);
@@ -1440,10 +1719,32 @@ export default function App() {
   const clarificationQuestions = useMemo(() => {
     return buildClarificationQuestions({ intakeMode, preview, profile });
   }, [intakeMode, preview, profile]);
-  const treasuryContext = routeState.isPublic
-    ? profile?.walletContext || null
-    : systemHealth?.walletContext || null;
-  const treasuryIntegration = systemHealth?.integrations?.treasury || null;
+
+  async function handleToggleAutoBuy() {
+    const nextValue = !profile.autoBuyEnabled;
+    setError('');
+    setBusyAction('profile');
+
+    try {
+      const updatedProfile = { ...profile, autoBuyEnabled: nextValue };
+      setProfile(updatedProfile);
+      await request('/api/profile', {
+        method: 'POST',
+        body: JSON.stringify({
+          autoBuyEnabled: nextValue,
+          auto_buy_enabled: nextValue,
+        }),
+      });
+      setShareMessage(nextValue
+        ? 'Auto-buy is ON. Items will execute automatically when eligible.'
+        : 'Auto-buy is OFF. Items will wait for your approval before purchase.');
+    } catch (err) {
+      setError(err.message);
+      setProfile((current) => ({ ...current, autoBuyEnabled: !nextValue }));
+    } finally {
+      setBusyAction('');
+    }
+  }
 
   async function handleProfileSave(event) {
     event.preventDefault();
@@ -1519,8 +1820,6 @@ export default function App() {
         setPreview(screenshotPreview);
         setForm((current) => ({
           ...current,
-          size: current.size || profile.jeansSize,
-          color: current.color || 'Blue',
           variantNote: current.variantNote || generatedTitle,
         }));
         return;
@@ -1546,13 +1845,17 @@ export default function App() {
           || deriveFallbackSearchQuery(previewData),
         ).trim();
 
+        // Only trust scraper-detected size/color if they look legit (not "34" garbage)
+        const isSketchySize = previewData.detectedSize === '34' || previewData.detectedSize === '11';
         return {
           ...current,
-          size: previewData.detectedSize || current.size || profile.jeansSize,
-          color: previewData.detectedColor || current.color || 'Blue',
-          fundingGoal: previewData.currentPrice ?? current.fundingGoal,
-          maxPrice: previewData.currentPrice ?? current.maxPrice,
-          productType: previewData.productType || current.productType || 'physical',
+          size: (!isSketchySize && previewData.detectedSize) || '',
+          color: previewData.detectedColor || '',
+          variantNote: '',
+          fundingGoal: previewData.costEstimate?.total ?? previewData.currentPrice ?? current.fundingGoal,
+          maxPrice: previewData.costEstimate?.total ?? previewData.currentPrice ?? current.maxPrice,
+          // Force physical if we have a source URL — scraper misclassifies Shopify pages as "digital"
+          productType: form.sourceUrl ? 'physical' : (previewData.productType || current.productType || 'physical'),
           executionMode: resolvePreviewExecutionMode(
             {
               ...previewData,
@@ -1647,6 +1950,92 @@ export default function App() {
       setShareMessage('Treasury address copied.');
     } catch {
       setShareMessage('Copy failed. The treasury address is visible on screen for manual copy.');
+    }
+  }
+
+  async function handleDepositToTreasury() {
+    const treasuryAddress = treasuryContext?.fundingAddress;
+    if (!treasuryAddress) {
+      setError('Treasury wallet is not provisioned yet.');
+      return;
+    }
+
+    if (!hasInjectedWallet()) {
+      setError('No wallet extension detected. Open this page in a browser with OKX wallet.');
+      return;
+    }
+
+    setError('');
+    setBusyAction('deposit');
+
+    const X_LAYER_CHAIN_ID_HEX = '0xc4'; // 196
+    const X_LAYER_PARAMS = {
+      chainId: X_LAYER_CHAIN_ID_HEX,
+      chainName: 'X Layer Mainnet',
+      nativeCurrency: { name: 'OKB', symbol: 'OKB', decimals: 18 },
+      rpcUrls: ['https://rpc.xlayer.tech'],
+      blockExplorerUrls: ['https://www.okx.com/explorer/xlayer'],
+    };
+
+    try {
+      const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+      if (!accounts?.length) throw new Error('No wallet account available.');
+
+      // Ensure we're on X Layer before sending
+      const currentChainId = await window.ethereum.request({ method: 'eth_chainId' });
+      if (currentChainId !== X_LAYER_CHAIN_ID_HEX) {
+        try {
+          await window.ethereum.request({
+            method: 'wallet_switchEthereumChain',
+            params: [{ chainId: X_LAYER_CHAIN_ID_HEX }],
+          });
+        } catch (switchError) {
+          // Chain not added to wallet — add it, then the wallet auto-switches
+          if (switchError.code === 4902 || switchError.code === -32603) {
+            await window.ethereum.request({
+              method: 'wallet_addEthereumChain',
+              params: [X_LAYER_PARAMS],
+            });
+          } else {
+            throw switchError;
+          }
+        }
+      }
+
+      const amountOkb = Number(depositAmount);
+      if (!Number.isFinite(amountOkb) || amountOkb <= 0) {
+        setError('Enter a valid OKB amount.');
+        setBusyAction('');
+        return;
+      }
+
+      const weiHex = '0x' + BigInt(Math.floor(amountOkb * 1e18)).toString(16);
+
+      const startBalance = Number(treasuryContext?.availableBalance || treasuryContext?.lastKnownBalance || 0);
+
+      const txHash = await window.ethereum.request({
+        method: 'eth_sendTransaction',
+        params: [{
+          from: accounts[0],
+          to: treasuryAddress,
+          value: weiHex,
+        }],
+      });
+
+      setPendingDeposit({
+        txHash,
+        startBalance,
+        submittedAt: Date.now(),
+      });
+      setShareMessage('');
+    } catch (err) {
+      if (err.code === 4001) {
+        setShareMessage('Deposit cancelled.');
+      } else {
+        setError(err.message || 'Deposit failed.');
+      }
+    } finally {
+      setBusyAction('');
     }
   }
 
@@ -1851,7 +2240,13 @@ export default function App() {
       behavior: 'smooth',
       block: 'start',
     });
-    setShareMessage('Paste the product link or upload a screenshot in the import flow to add the next item.');
+    // Focus the URL input after the scroll settles
+    window.setTimeout(() => {
+      const urlInput = importPanelRef.current?.querySelector('input[placeholder*="merchant"]')
+        || importPanelRef.current?.querySelector('input[type="url"]')
+        || importPanelRef.current?.querySelector('input[type="text"]');
+      urlInput?.focus();
+    }, 400);
   }
 
   function renderImportPanel({ guestMode = false } = {}) {
@@ -1871,47 +2266,30 @@ export default function App() {
     return (
       <section ref={importPanelRef} className="panel">
         <div className="panel-heading">
-          <div>
-            <p className="section-kicker">{guestMode ? 'Paste to start' : 'Add an item'}</p>
-            <h2>{guestMode ? 'Drop in the first thing you want' : 'Preview the item, then save it'}</h2>
-          </div>
-          <p className="subtle-copy">
-            {guestMode
-              ? 'Paste one real product link. We will turn it into a clean preview, ask only what is missing, and leave wallet sign-in until the save step.'
-              : 'Start from a real product link, check the details that matter, and save the item when it looks right.'}
-          </p>
+          <h2 style={{ margin: 0 }}>{guestMode ? 'Drop in something you want' : 'Add an item'}</h2>
+          <p className="subtle-copy">Paste a product link and I'll pull the details.</p>
         </div>
         <form className="stack" onSubmit={preview ? handleConfirmImport : handlePreview}>
-          <div className="intake-header">
-            <div>
-              <strong>{guestMode ? 'Paste a product link' : 'Start with a product link'}</strong>
-              <p className="helper-copy">
-                {guestMode
-                  ? 'Use the real product page when you have it. The first preview works before login.'
-                  : 'Start from a real product link whenever you can. Screenshot intake stays available as a fallback when the listing URL is missing.'}
-              </p>
+          {!guestMode && (
+            <div className="mode-grid intake-grid">
+              <button
+                type="button"
+                className={`mode-option ${intakeMode === 'link' ? 'mode-option-active' : ''}`}
+                onClick={() => handleIntakeModeChange('link')}
+              >
+                <span className="mode-title">Product link</span>
+                <span className="mode-copy">Best when you have the listing URL.</span>
+              </button>
+              <button
+                type="button"
+                className={`mode-option ${intakeMode === 'screenshot' ? 'mode-option-active' : ''}`}
+                onClick={() => handleIntakeModeChange('screenshot')}
+              >
+                <span className="mode-title">Screenshot</span>
+                <span className="mode-copy">Fallback when no URL is available.</span>
+              </button>
             </div>
-            {!guestMode && (
-              <div className="mode-grid intake-grid">
-                <button
-                  type="button"
-                  className={`mode-option ${intakeMode === 'link' ? 'mode-option-active' : ''}`}
-                  onClick={() => handleIntakeModeChange('link')}
-                >
-                  <span className="mode-title">Product link</span>
-                  <span className="mode-copy">Best when you have the listing URL.</span>
-                </button>
-                <button
-                  type="button"
-                  className={`mode-option ${intakeMode === 'screenshot' ? 'mode-option-active' : ''}`}
-                  onClick={() => handleIntakeModeChange('screenshot')}
-                >
-                  <span className="mode-title">Screenshot</span>
-                  <span className="mode-copy">Fallback when the listing URL is unavailable.</span>
-                </button>
-              </div>
-            )}
-          </div>
+          )}
 
           {guestMode && (
             <div className="inline-note">
@@ -1996,64 +2374,102 @@ export default function App() {
                 </div>
               )}
 
+              {preview.variant?.variantId && (
+                <div className="variant-locked">
+                  <div className="variant-locked-badge">✓ Variant locked</div>
+                  {(preview.variant.variantTitle || preview.variant.option1 || preview.variant.option2) ? (
+                    <p>
+                      I got the exact variant from your link:{' '}
+                      <strong>
+                        {preview.variant.variantTitle
+                          || [preview.variant.option1, preview.variant.option2, preview.variant.option3].filter(Boolean).join(' / ')}
+                      </strong>
+                      {preview.variant.available === false && <span style={{ color: 'var(--danger)' }}> (out of stock!)</span>}
+                    </p>
+                  ) : (
+                    <p>
+                      I found the exact variant from your link ({preview.variant.platform === 'shopify' ? 'Shopify' : preview.variant.platform} ID: <code>{preview.variant.variantId}</code>).
+                      No size or color questions needed — this is the one you picked.
+                    </p>
+                  )}
+                </div>
+              )}
+
               {clarificationQuestions.length > 0 && (
                 <div className="clarification-panel">
                   <div className="panel-heading">
                     <div>
-                      <h3>A few quick questions</h3>
+                      <h3>I have a few questions</h3>
                     </div>
-                    <p className="subtle-copy">Only answer the details that matter for this item.</p>
+                    <p className="subtle-copy">Answer what matters — skip anything optional.</p>
                   </div>
                   <div className="clarification-list">
-                    {clarificationQuestions.map((question) => (
-                      <article key={question.id} className="clarification-card">
-                        <strong>{question.title}</strong>
-                        <p>{question.detail}</p>
-                      </article>
-                    ))}
+                    {clarificationQuestions.map((question) => {
+                      const fieldKey = question.fieldKey || question.id;
+                      const isBudget = fieldKey === 'fundingGoal' || fieldKey === 'budget';
+                      const currentValue = isBudget ? form.fundingGoal : form[fieldKey] ?? '';
+                      return (
+                        <label key={question.id} className="clarification-card">
+                          <strong>{question.title}{question.optional && <span className="optional-tag"> (optional)</span>}</strong>
+                          <p>{question.detail}</p>
+                          <input
+                            type={question.type || 'text'}
+                            placeholder={question.placeholder || ''}
+                            value={currentValue}
+                            onChange={(event) => {
+                              const value = event.target.value;
+                              if (isBudget) {
+                                const next = Number(value);
+                                setForm({ ...form, fundingGoal: next, maxPrice: next });
+                              } else {
+                                setForm({ ...form, [fieldKey]: value });
+                              }
+                            }}
+                          />
+                        </label>
+                      );
+                    })}
                   </div>
                 </div>
               )}
 
-              {clarificationQuestions.some((question) => question.id === 'variantNote') && (
-                <label>
-                  Exact item or variant
-                  <input
-                    placeholder="Black denim 34 / SKU 1128 / low-top suede"
-                    value={form.variantNote}
-                    onChange={(event) => setForm({ ...form, variantNote: event.target.value })}
-                  />
-                </label>
+              {preview.costEstimate && (
+                <div className="cost-breakdown">
+                  <div className="cost-row">
+                    <span>Item price</span>
+                    <strong>{formatMoney(preview.costEstimate.itemPrice)}</strong>
+                  </div>
+                  <div className="cost-row">
+                    <span>Shipping (est.)</span>
+                    <strong>{preview.costEstimate.shipping > 0 ? formatMoney(preview.costEstimate.shipping) : 'FREE'}</strong>
+                  </div>
+                  <div className="cost-row">
+                    <span>Tax (est. 8.5%)</span>
+                    <strong>{formatMoney(preview.costEstimate.tax)}</strong>
+                  </div>
+                  <div className="cost-row cost-row-total">
+                    <span>Total reserved</span>
+                    <strong>{formatMoney(preview.costEstimate.total)}</strong>
+                  </div>
+                  <p className="cost-footnote">Shipping and tax are estimates. Adjust the cap below if your merchant differs.</p>
+                </div>
               )}
 
-              <div className="row">
-                <label>
-                  Size
-                  <input value={form.size} onChange={(event) => setForm({ ...form, size: event.target.value })} />
-                </label>
-                <label>
-                  Color
-                  <input value={form.color} onChange={(event) => setForm({ ...form, color: event.target.value })} />
-                </label>
-              </div>
-
-              <div className="row">
-                <label>
-                  Budget
-                  <input
-                    type="number"
-                    value={form.fundingGoal}
-                    onChange={(event) => {
-                      const nextBudget = Number(event.target.value);
-                      setForm({ ...form, fundingGoal: nextBudget, maxPrice: nextBudget });
-                    }}
-                  />
-                </label>
-                <label>
-                  Merchant
-                  <input value={preview.merchant || ''} readOnly />
-                </label>
-              </div>
+              <label className="clarification-card">
+                <strong>Max you'll spend (USD)</strong>
+                <p>We pre-filled this with item + shipping + tax. The agent will never spend more than this.</p>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  placeholder="25.00"
+                  value={form.fundingGoal}
+                  onChange={(event) => {
+                    const next = Number(event.target.value);
+                    setForm({ ...form, fundingGoal: next, maxPrice: next });
+                  }}
+                />
+              </label>
 
               <div className="button-row">
                 <button type="submit" disabled={busyAction === 'import' || busyAction === 'wallet-auth'}>
@@ -2095,81 +2511,61 @@ export default function App() {
         : 'Connect OKX wallet';
 
     return (
-      <div className="shell shell-auth shell-auth-landing">
-        <nav className="landing-nav">
-          <div className="brand-lockup">
-            <span className="brand-kicker">Personal shopper</span>
-            <strong>WANT!</strong>
-          </div>
-          <div className="landing-nav-links">
-            <a className="nav-link-anchor" href={buildShareUrl(profile?.shareSlug || DEFAULT_PROFILE.shareSlug)}>Gift page</a>
-          </div>
-          <div className="landing-nav-actions">
-            <button type="button" className="nav-link-button nav-link-button-quiet" onClick={handleJumpToImport}>Paste link</button>
-            <button type="button" className="nav-signin" onClick={() => handleWalletLogin()} disabled={busyAction === 'wallet-auth'}>
+      <div className="lp">
+        <nav className="lp-nav">
+          <div className="lp-brand">WANT!</div>
+          <div className="lp-nav-right">
+            <a className="lp-nav-link" href={buildShareUrl(profile?.shareSlug || DEFAULT_PROFILE.shareSlug)}>Gift page</a>
+            <button type="button" className="lp-btn-connect" onClick={() => handleWalletLogin()} disabled={busyAction === 'wallet-auth'}>
               {walletCtaLabel}
             </button>
           </div>
         </nav>
 
-        <section className="hero hero-auth landing-hero">
-          <div className="hero-copy hero-copy-auth landing-copy">
-            <p className="section-kicker">Crypto personal shopper</p>
-            <h1>Paste what you WANT!</h1>
-            <p className="auth-display">Paste first. Wallet later.</p>
-            <p className="lede">
-              Start with one real product link. WANT! pulls the title, price, and merchant, asks only the missing details, and waits for wallet sign-in until you decide to save the item.
-            </p>
-            <form className="hero-paste-row" onSubmit={handlePreview}>
-              <input
-                className="hero-paste-input"
-                placeholder="Paste a product link"
-                value={form.sourceUrl}
-                onChange={(event) => handleSourceUrlChange(event.target.value)}
-              />
-              <button type="submit" disabled={!form.sourceUrl || busyAction === 'preview'}>
-                {busyAction === 'preview' ? 'Loading...' : 'Preview item'}
-              </button>
-            </form>
-            <div className="hero-actions landing-actions">
-              <button type="button" className="secondary" onClick={() => handleWalletLogin()} disabled={busyAction === 'wallet-auth'}>
-                {walletCtaLabel}
-              </button>
-              <a className="gift-link secondary-link" href={buildShareUrl(profile?.shareSlug || DEFAULT_PROFILE.shareSlug)}>
-                View gift page
-              </a>
-            </div>
-            <p className="auth-inline-note">
-              Your wallet is only for identity. Sign in with OKX whenever you want to save the first item. The shopper wallet and payment rails stay behind the scenes.
-            </p>
-          </div>
-          <aside className="hero-card landing-note-card">
-            <p className="section-kicker">What WANT! does</p>
-            <h2>The AI cleans up the item before you ever log in.</h2>
-            <div className="landing-note-list">
-              <div className="landing-note-item">
-                <strong>Pull the basics</strong>
-                <p>Title, merchant, image, and live price come in from the link first.</p>
-              </div>
-              <div className="landing-note-item">
-                <strong>Ask only what is missing</strong>
-                <p>Usually size, color, or the budget ceiling. Nothing extra.</p>
-              </div>
-              <div className="landing-note-item">
-                <strong>Save when you are ready</strong>
-                <p>The wallet step only happens when you decide this item belongs on your list.</p>
-              </div>
-            </div>
-            <p className="landing-note-foot">The gift page can still stay public for anyone funding the list.</p>
-          </aside>
+        <section className="lp-hero">
+          <span className="lp-kicker">AI-powered shopping agent</span>
+          <h1 className="lp-h1">Paste a link.<br />We handle the rest.</h1>
+          <p className="lp-sub">Drop any product URL. WANT! extracts the details, provisions a crypto treasury, and buys it for you when you are ready.</p>
+          <form className="lp-input-row" onSubmit={handlePreview}>
+            <input
+              className="lp-input"
+              placeholder="https://store.com/product-you-want"
+              value={form.sourceUrl}
+              onChange={(event) => handleSourceUrlChange(event.target.value)}
+            />
+            <button type="submit" className="lp-btn-primary" disabled={!form.sourceUrl || busyAction === 'preview'}>
+              {busyAction === 'preview' ? 'Loading...' : 'Preview'}
+            </button>
+          </form>
+          <p className="lp-hint">No wallet needed to preview. Connect when you want to save.</p>
         </section>
 
-        {error && <div className="error-banner">{error}</div>}
+        {error && <div className="lp-error">{error}</div>}
 
         {renderImportPanel({ guestMode: true })}
 
-        <footer className="landing-footer">
-          <div className="landing-footer-links"><span>Support</span><span>Privacy</span><span>Terms</span></div>
+        <section className="lp-steps">
+          <div className="lp-step">
+            <span className="lp-step-num">01</span>
+            <h3>Paste</h3>
+            <p>Drop a product link. We pull the title, price, image, and merchant automatically.</p>
+          </div>
+          <div className="lp-step">
+            <span className="lp-step-num">02</span>
+            <h3>Confirm</h3>
+            <p>Check the details. Pick your size and color. Set a budget ceiling if you want one.</p>
+          </div>
+          <div className="lp-step">
+            <span className="lp-step-num">03</span>
+            <h3>Fund & buy</h3>
+            <p>Connect your OKX wallet. Fund the treasury with USDC. The agent handles checkout.</p>
+          </div>
+        </section>
+
+        <footer className="lp-footer">
+          <span>Support</span>
+          <span>Privacy</span>
+          <span>Terms</span>
         </footer>
       </div>
     );
@@ -2177,246 +2573,125 @@ export default function App() {
 
   return (
     <div className="shell shell-owner">
-      <section className="landing-strip landing-strip-owner">
-        <div className="hero-copy">
-          <p className="eyebrow">Owner dashboard</p>
-          <h1>Everything behind your WANT! list.</h1>
-          <p className="lede">
-            Save the items you want, review what the shopper found, and approve the final buy when it is ready.
-          </p>
-          <div className="hero-actions">
-            <button type="button" onClick={handleJumpToImport}>WANT!</button>
-            <a className="gift-link secondary-link" href={buildShareUrl(profile.shareSlug)}>
-              Open public page
-            </a>
+      <header className="owner-header-min">
+        <div className="owner-brand">
+          <h1 className="owner-title">WANT!</h1>
+          <div className="owner-balance">
+            <span>Balance</span>
+            <strong>{formatMoney(treasuryContext?.availableBalance ?? treasuryContext?.lastKnownBalance ?? 0)}</strong>
           </div>
+          <button
+            type="button"
+            className={`autobuy-toggle ${profile.autoBuyEnabled ? 'autobuy-on' : 'autobuy-off'}`}
+            onClick={() => handleToggleAutoBuy()}
+            disabled={busyAction === 'profile'}
+            title={profile.autoBuyEnabled
+              ? 'Auto-buy is ON. The agent will purchase items as soon as they are eligible.'
+              : 'Auto-buy is OFF. You must approve each purchase manually.'}
+          >
+            <span className="autobuy-dot" />
+            Auto-buy {profile.autoBuyEnabled ? 'ON' : 'OFF'}
+          </button>
         </div>
-        <div className="hero-card landing-note-card landing-note-card-owner">
-          <p className="section-kicker">Private tools</p>
-          <h2>Preview, approve, and keep the public page separate.</h2>
-          <p className="lede">
-            The owner view is for saving items, checking readiness, and giving the final buy approval. The public page stays simple for gifting.
-          </p>
-        </div>
-      </section>
-
-      <header className="hero hero-owner">
-        <div className="hero-copy">
-          <p className="eyebrow">Private owner view</p>
-          <h1>Your private shopper view</h1>
-          <p className="lede">
-            Fund one treasury wallet in {profile.treasuryAsset}. The active path is direct crypto funding. Then the shopper agent either follows your focus item or works the queue from highest priority down.
-          </p>
-          <div className="hero-pills">
-            <span className="pill">Crypto deposit -&gt; treasury wallet</span>
-            <span className="pill">OKX wallet -&gt; spend gate</span>
-            <span className="pill">Wallet balance -&gt; spend queue</span>
-          </div>
-        </div>
-        <div className="hero-card hero-card-metrics">
-          <div className="metric">
-            <span>Wallet mode</span>
-            <strong>{profile.walletMode}</strong>
-          </div>
-          <div className="metric">
-            <span>Purchase strategy</span>
-            <strong>{profile.purchaseMode === 'single_item_focus' ? 'Single item focus' : 'Priority queue'}</strong>
-          </div>
-          <div className="metric">
-            <span>Next item</span>
-            <strong>{nextItem ? nextItem.normalizedTitle : 'No item queued'}</strong>
-          </div>
-          <div className="metric">
-            <span>Reserved from treasury</span>
-            <strong>{formatMoney(totalReserved, profile.treasuryAsset === 'RLUSD' ? 'USD' : 'USD')}</strong>
-          </div>
-          <div className="metric">
-            <span>Visibility</span>
-            <strong>{visibilityCopy.public}</strong>
-          </div>
-          <div className="metric">
-            <span>Funding path</span>
-            <strong>Crypto-first</strong>
-          </div>
-          <div className="metric">
-            <span>Treasury state</span>
-            <strong>{treasuryContext?.fundingAddress ? 'Ready for deposits' : 'Wallet provisioning pending'}</strong>
-          </div>
+        <div className="owner-header-actions">
+          <button type="button" onClick={handleJumpToImport}>Add item</button>
+          <a className="gift-link secondary-link" href={buildShareUrl(profile.shareSlug)}>
+            Share
+          </a>
         </div>
       </header>
 
       {error && <div className="error-banner">{error}</div>}
 
-      <TreasuryDepositCard
-        treasuryContext={treasuryContext}
-        treasuryIntegration={treasuryIntegration}
-        headline="Deposit crypto into the treasury"
-        message={treasuryContext?.fundingAddress
-          ? 'This is the visible funding path. Copy the treasury address and send crypto directly into the wallet the agent spends from.'
-          : 'This is the visible funding path, but the treasury wallet is still provisioning so deposits are not ready yet.'}
-        items={mergedItems}
-        onCopyTreasuryAddress={handleCopyTreasuryAddress}
-        onSwitchToSupportedTreasury={routeState.isPublic ? null : handleSwitchToSupportedTreasury}
-        switchingTreasury={busyAction === 'switch-treasury'}
-      />
-
-      <section ref={reconcilePanelRef} className="panel full-width">
-        <div className="panel-heading">
-          <div>
-            <p className="section-kicker">Reconcile</p>
-            <h2>Record a confirmed deposit</h2>
-          </div>
-          <p className="subtle-copy">
-            Until automatic onchain detection is configured, confirm the amount that landed in the treasury so the worker can use the real balance.
-          </p>
-        </div>
-        <form className="stack" onSubmit={handleReconcileTreasury}>
-          <label>
-            Deposit amount
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              placeholder="25"
-              value={reconcileForm.amount}
-              onChange={(event) => setReconcileForm((current) => ({ ...current, amount: event.target.value }))}
-            />
-          </label>
-          <label>
-            Transaction hash
-            <input
-              type="text"
-              placeholder="Optional tx hash"
-              value={reconcileForm.txHash}
-              onChange={(event) => setReconcileForm((current) => ({ ...current, txHash: event.target.value }))}
-            />
-          </label>
-          <div className="button-row">
-            <button
-              type="submit"
-              disabled={!treasuryContext?.fundingAddress || busyAction === 'reconcile-treasury'}
-            >
-              {busyAction === 'reconcile-treasury' ? 'Reconciling...' : 'Reconcile treasury deposit'}
-            </button>
-          </div>
-          <p className="inline-note">
-            This updates the wallet balance snapshot and unlocks the next execution attempt without pretending the treasury was funded automatically.
-          </p>
-        </form>
-      </section>
-
-      <section className="panel full-width treasury-panel">
-        <div className="panel-heading">
-          <div>
-            <p className="section-kicker">Treasury workflow</p>
-            <h2>Treasury first, items second</h2>
-          </div>
-          <p className="subtle-copy">
-            The user funds a wallet directly with crypto. The worker evaluates confirmed items, and only the next eligible item can spend.
-          </p>
-        </div>
-        <div className="treasury-grid">
-          <article className="info-card">
-            <span className="info-step">01</span>
-            <h3>Deposit crypto</h3>
-            <p>Direct crypto funding tops up one dedicated treasury wallet. Wallet balance is the source of truth, not item-local fake custody.</p>
-          </article>
-          <article className="info-card">
-            <span className="info-step">02</span>
-            <h3>Choose the strategy</h3>
-            <p>Default behavior is a priority queue. Switch to single-item focus when you want the agent locked on one purchase.</p>
-          </article>
-          <article className="info-card">
-            <span className="info-step">03</span>
-            <h3>Let policy decide spend</h3>
-            <p>Only confirmed items move toward purchase eligibility. Wallet policy is the hard stop before the shopper agent can spend from the wallet.</p>
-          </article>
-        </div>
-        <div className="strategy-banner">
-          <div>
-            <span className="section-kicker">Current route</span>
-            <strong>{nextItem ? nextItem.normalizedTitle : 'Nothing armed yet'}</strong>
-          </div>
-          <p>
-            {profile.purchaseMode === 'single_item_focus'
-              ? focusedItem
-                ? `Single-item focus is active. Only ${focusedItem.normalizedTitle} can auto-buy until you change focus.`
-                : 'Single-item focus is active, but you have not picked the focused item yet.'
-              : nextItem
-                ? `Priority queue is active. The worker will attempt ${nextItem.normalizedTitle} first, then move down the queue.`
-                : 'Priority queue is active. Add items and the agent will work through them by rank.'}
-          </p>
-        </div>
-      </section>
-
-      <section className="panel full-width">
-        <div className="panel-heading">
-          <div>
-            <p className="section-kicker">Share</p>
-            <h2>Public wishlist page</h2>
-          </div>
-          <p className="subtle-copy">A giftable storefront for friends on mobile, with progress bars and simple funding choices.</p>
-        </div>
-        <div className="share-card">
-          <div className="share-copy">
-            <strong>{buildShareUrl(profile.shareSlug)}</strong>
-            <p>Gifters can send crypto to a specific item or add it to the treasury. Confirmed items appear in priority order, while your private dashboard stays separate. The page also tells people when the treasury wallet is still provisioning.</p>
-          </div>
-          <div className="share-chips">
-            <span className="pill">{visibilityCopy.owner}</span>
-            <span className="pill">{visibilityCopy.notifications}</span>
-            <span className="pill">{visibilityCopy.notificationModel}</span>
-            <span className="pill">{visibilityCopy.notificationSelected}</span>
-            <span className="pill">{visibilityCopy.surpriseMode}</span>
-          </div>
-          <div className="share-actions">
-            <button type="button" onClick={handleCopyShareLink}>Copy share link</button>
-            <a className="gift-link secondary-link" href={buildShareUrl(profile.shareSlug)}>
-              Open public view
-            </a>
-          </div>
-          {shareMessage && <p className="helper-copy">{shareMessage}</p>}
-        </div>
-      </section>
-
-      <main className="grid">
-        <section className="panel">
-          <div className="panel-heading">
-            <div>
-              <p className="section-kicker">Profile + policy</p>
-              <h2>Profile guardrails</h2>
-            </div>
-            <p className="subtle-copy">These settings shape both eligibility and how the worker picks the next candidate.</p>
-          </div>
-          <form className="stack" onSubmit={handleProfileSave}>
-            <div className="visibility-note">
-              <strong>{walletConnected ? 'Wallet verified' : 'Wallet sign-in recommended'}</strong>
-              <span>
-                {walletConnected
-                  ? `This owner session is linked to ${shortenWalletAddress(profile.authWalletAddress)}.`
-                  : 'Connect your OKX wallet so this owner account stays tied to you across browsers and devices.'}
-              </span>
-            </div>
-            <div className="row">
-              <button type="button" onClick={() => handleWalletLogin()} disabled={busyAction === 'wallet-auth'}>
-                {busyAction === 'wallet-auth'
-                  ? 'Connecting wallet...'
-                  : (walletConnected ? 'Reconnect OKX wallet' : 'Connect OKX wallet')}
-              </button>
-              <button type="button" className="secondary" onClick={handleLogout} disabled={busyAction === 'wallet-auth'}>
-                Sign out
-              </button>
-            </div>
-            {!hasInjectedWallet() && (
-              <p className="helper-copy">
-                No injected wallet was detected in this browser yet. Open the site in a browser with an OKX-compatible wallet extension to sign in.
-              </p>
-            )}
-            <div className="mode-section">
-              <div className="mode-heading">
-                <strong>How should the agent buy?</strong>
-                <span>You can change this later.</span>
+      <details className="panel full-width panel-collapsible" open={Boolean(pendingDeposit)}>
+        <summary>Add funds to shopper</summary>
+        {treasuryContext?.fundingAddress && (
+          <div className="stack" style={{ marginTop: '16px' }}>
+            {pendingDeposit ? (
+              <div className="deposit-pending">
+                <div className="deposit-pending-header">
+                  <div className="spinner" />
+                  <div>
+                    <strong>Waiting for confirmation...</strong>
+                    <p>Your deposit is on-chain. The worker scans X Layer every 3 seconds and will reflect the new balance automatically.</p>
+                  </div>
+                </div>
+                <a
+                  href={`https://www.okx.com/explorer/xlayer/tx/${pendingDeposit.txHash}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="deposit-tx-link"
+                >
+                  View tx: {pendingDeposit.txHash.slice(0, 10)}...{pendingDeposit.txHash.slice(-6)} ↗
+                </a>
               </div>
+            ) : (
+              <>
+                <p className="subtle-copy">Send OKB from your connected wallet. The agent swaps it to USDC automatically.</p>
+                <div className="deposit-row">
+                  <label className="deposit-amount-label">
+                    <span>Amount (OKB)</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.1"
+                      value={depositAmount}
+                      onChange={(event) => setDepositAmount(event.target.value)}
+                      placeholder="0.5"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleDepositToTreasury}
+                    disabled={busyAction === 'deposit' || !hasInjectedWallet()}
+                  >
+                    {busyAction === 'deposit' ? 'Sending...' : 'Deposit'}
+                  </button>
+                </div>
+                <div className="deposit-address">
+                  <span>Treasury address (X Layer)</span>
+                  <code>{treasuryContext.fundingAddress}</code>
+                </div>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => handleCopyTreasuryAddress(treasuryContext.fundingAddress)}
+                >
+                  Copy address
+                </button>
+              </>
+            )}
+          </div>
+        )}
+        {shareMessage && !pendingDeposit && <p className="helper-copy">{shareMessage}</p>}
+      </details>
+
+      <main>
+        {renderImportPanel()}
+
+        <details className="panel full-width panel-collapsible">
+          <summary>Settings</summary>
+          <form className="stack" onSubmit={handleProfileSave} style={{ marginTop: '16px' }}>
+            <div className="row">
+              <label>
+                Name
+                <input value={profile.fullName} onChange={(event) => setProfile({ ...profile, fullName: event.target.value })} />
+              </label>
+              <label>
+                Shipping address
+                <AddressAutocomplete
+                  value={profile.shippingAddress}
+                  onChange={(next) => setProfile({
+                    ...profile,
+                    shippingAddress: next,
+                    hasShippingAddress: Boolean(next),
+                  })}
+                />
+              </label>
+            </div>
+
+            <div className="mode-section">
+              <strong>Purchase strategy</strong>
               <div className="mode-grid">
                 <button
                   type="button"
@@ -2424,7 +2699,7 @@ export default function App() {
                   onClick={() => setProfile({ ...profile, purchaseMode: 'priority_queue' })}
                 >
                   <span className="mode-title">Priority queue</span>
-                  <span className="mode-copy">Start with the highest-priority eligible item, then keep going.</span>
+                  <span className="mode-copy">Work through items by priority rank.</span>
                 </button>
                 <button
                   type="button"
@@ -2432,43 +2707,19 @@ export default function App() {
                   onClick={() => setProfile({ ...profile, purchaseMode: 'single_item_focus' })}
                 >
                   <span className="mode-title">Single item focus</span>
-                  <span className="mode-copy">Lock auto-buy onto one item until you change the focus.</span>
+                  <span className="mode-copy">Lock onto one item until you change it.</span>
                 </button>
               </div>
               {profile.purchaseMode === 'single_item_focus' && (
                 <div className={`focus-note ${focusedItem ? 'focus-note-ready' : ''}`}>
                   {focusedItem
-                    ? `Focused item: ${focusedItem.normalizedTitle}. Auto-buy is armed for this item only.`
-                    : 'Single-item focus is selected. Pick a focused item in the queue below before auto-buy can turn on.'}
+                    ? `Focused: ${focusedItem.normalizedTitle}`
+                    : 'Pick a focused item in the queue below.'}
                 </div>
               )}
             </div>
-            <label>
-              Full name
-              <input value={profile.fullName} onChange={(event) => setProfile({ ...profile, fullName: event.target.value })} />
-            </label>
-            <label>
-              Shipping address
-              <input
-                value={profile.shippingAddress}
-                onChange={(event) => setProfile({
-                  ...profile,
-                  shippingAddress: event.target.value,
-                  hasShippingAddress: Boolean(event.target.value),
-                })}
-              />
-            </label>
+
             <div className="row">
-              <label>
-                Jeans size
-                <input value={profile.jeansSize} onChange={(event) => setProfile({ ...profile, jeansSize: event.target.value })} />
-              </label>
-              <label>
-                Treasury asset
-                <input value="USDC on X Layer" readOnly />
-              </label>
-            </div>
-            <div className="settings-stack">
               <label className="checkbox-row">
                 <input
                   type="checkbox"
@@ -2477,96 +2728,9 @@ export default function App() {
                 />
                 <div>
                   <strong>Notifications</strong>
-                  <span>Get updates when something becomes eligible, gets funded, or is purchased.</span>
-                  </div>
-                </label>
-              <div className="notification-section">
-                <div className="mode-heading">
-                  <strong>Notification channel</strong>
-                  <span>XMTP is the supported web3 path. SMS and push are modeled now, with delivery wiring still to come.</span>
+                  <span>In-app alerts for funding and purchases.</span>
                 </div>
-                <div className="mode-grid notification-grid">
-                  <button
-                    type="button"
-                    className={`mode-option notification-option ${profile.notificationChannel === 'in_app' ? 'mode-option-active' : ''}`}
-                    onClick={() => setProfile({ ...profile, notificationChannel: 'in_app' })}
-                  >
-                    <span className="mode-title">In-app</span>
-                    <span className="mode-copy">Live now. The owner feed updates inside the dashboard today.</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`mode-option notification-option ${profile.notificationChannel === 'xmtp' ? 'mode-option-active' : ''}`}
-                    onClick={() => setProfile({ ...profile, notificationChannel: 'xmtp' })}
-                  >
-                    <span className="mode-title">XMTP</span>
-                    <span className="mode-copy">Web3 option. Modeled now and ready for wallet-native delivery wiring later.</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`mode-option notification-option ${profile.notificationChannel === 'sms' ? 'mode-option-active' : ''}`}
-                    onClick={() => setProfile({ ...profile, notificationChannel: 'sms' })}
-                  >
-                    <span className="mode-title">SMS</span>
-                    <span className="mode-copy">Placeholder only. Needs an SMS provider before it can deliver for real.</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`mode-option notification-option ${profile.notificationChannel === 'push' ? 'mode-option-active' : ''}`}
-                    onClick={() => setProfile({ ...profile, notificationChannel: 'push' })}
-                  >
-                    <span className="mode-title">Push</span>
-                    <span className="mode-copy">Placeholder only. Needs push plumbing before it can deliver for real.</span>
-                  </button>
-                </div>
-                <div className="notification-status">
-                  <div className="summary-chip">
-                    <span>Live now</span>
-                    <strong>In-app feed</strong>
-                  </div>
-                  <div className="summary-chip">
-                    <span>Modeled</span>
-                    <strong>XMTP, SMS, push</strong>
-                  </div>
-                  <div className="summary-chip">
-                    <span>Selected</span>
-                    <strong>{getNotificationChannelLabel(profile.notificationChannel)}</strong>
-                  </div>
-                </div>
-                {profile.notificationChannel === 'xmtp' && (
-                  <div className="row">
-                    <label>
-                      XMTP address
-                      <input
-                        placeholder="0x... or wallet identity"
-                        value={profile.xmtpAddress}
-                        onChange={(event) => setProfile({ ...profile, xmtpAddress: event.target.value })}
-                      />
-                    </label>
-                    <label>
-                      XMTP inbox ID
-                      <input
-                        placeholder="Optional inbox id"
-                        value={profile.xmtpInboxId}
-                        onChange={(event) => setProfile({ ...profile, xmtpInboxId: event.target.value })}
-                      />
-                    </label>
-                  </div>
-                )}
-                {profile.notificationChannel === 'sms' && (
-                  <label>
-                    Phone number
-                    <input
-                      placeholder="+1 555 555 5555"
-                      value={profile.phoneNumber}
-                      onChange={(event) => setProfile({ ...profile, phoneNumber: event.target.value })}
-                    />
-                  </label>
-                )}
-                <p className="notification-note">
-                  iMessage is not a supported server-side channel. In-app is live now; XMTP, SMS, and push are modeled until the provider side is wired.
-                </p>
-              </div>
+              </label>
               <label className="checkbox-row">
                 <input
                   type="checkbox"
@@ -2575,63 +2739,39 @@ export default function App() {
                 />
                 <div>
                   <strong>Surprise mode</strong>
-                  <span>Keep the shared view lightweight and giftable for friends instead of feeling like your internal dashboard.</span>
+                  <span>Hide fulfillment details on the public page.</span>
                 </div>
               </label>
-              <div className="visibility-note">
-                <strong>{visibilityCopy.public}</strong>
-                <span>The public link is for gifts and funding only. Owner controls, sizing, and strategy stay in the private dashboard.</span>
-              </div>
             </div>
-            <p className="helper-copy">
-              Priority queue walks the wishlist from highest priority to lowest. Single-item focus turns one selected item into the only auto-buy candidate.
-            </p>
+
+            <div className="row">
+              <div className="visibility-note">
+                <strong>{walletConnected ? `Wallet: ${shortenWalletAddress(profile.authWalletAddress)}` : 'No wallet connected'}</strong>
+              </div>
+              <button type="button" className="secondary" onClick={handleLogout} disabled={busyAction === 'wallet-auth'}>
+                Sign out
+              </button>
+            </div>
+
             <button type="submit" disabled={busyAction === 'profile'}>
-              {busyAction === 'profile' ? 'Saving profile...' : 'Save profile'}
+              {busyAction === 'profile' ? 'Saving...' : 'Save settings'}
             </button>
           </form>
-        </section>
-
-        {renderImportPanel()}
+        </details>
       </main>
 
       <section className="panel full-width">
-        <div className="panel-heading">
-          <div>
-            <p className="section-kicker">Queue</p>
-            <h2>Wishlist queue</h2>
-          </div>
-          <p className="subtle-copy">
-            Reserve crypto budget from the treasury for each item, then let the worker evaluate the next candidate.
-          </p>
-        </div>
+        <h2 style={{ margin: '0 0 4px' }}>Your items</h2>
+        <p className="subtle-copy">
+          {nextItem
+            ? `Next up: ${nextItem.normalizedTitle}${nextShortfall > 0 ? ` — ${formatMoney(nextShortfall, nextItem?.currency || 'USD')} more needed` : ' — fully funded'}`
+            : 'Paste a product link to add your first item.'}
+        </p>
         {profile.purchaseMode === 'single_item_focus' && !focusedItem && (
           <div className="warning-banner">
-            Single-item focus is enabled. Pick one item below so the shopper agent knows which purchase to pursue.
+            Single-item focus is on. Pick one item below to lock it as the active buy.
           </div>
         )}
-        <div className="queue-summary">
-          <div className="summary-chip">
-            <span>Next candidate</span>
-            <strong>{nextItem ? nextItem.normalizedTitle : 'No candidate yet'}</strong>
-          </div>
-          <div className="summary-chip">
-            <span>Still needed for next item</span>
-            <strong>{formatMoney(nextShortfall, nextItem?.currency || 'USD')}</strong>
-          </div>
-          <div className="summary-chip">
-            <span>Funding status</span>
-            <strong>Crypto treasury funding active</strong>
-          </div>
-          <div className="summary-chip">
-            <span>Execution mode</span>
-            <strong>{nextExecutionMode ? nextExecutionMode.label : 'No item selected'}</strong>
-          </div>
-          <div className="summary-chip">
-            <span>Final approval</span>
-            <strong>{nextApprovalCopy ? nextApprovalCopy.label : 'No item selected'}</strong>
-          </div>
-        </div>
         {nextItem && nextApprovalCopy?.required && nextApprovalCopy.status !== 'approved' && (
           <div className="queue-actions">
             <button
@@ -2656,278 +2796,89 @@ export default function App() {
         )}
         <div className="cards">
           {mergedItems.map((item) => {
-            const isFocused = profile.focusItemId === item.id;
-            const policyApproved = item.evaluation?.approved;
-            const reserveShortfall = Math.max(Number(item.fundingGoal || 0) - Number(item.fundedAmount || 0), 0);
             const statusCopy = getStatusCopy(item);
-            const executionModeCopy = getExecutionModeCopy(item);
-            const executionStateCopy = getExecutionStateCopy(item);
             const finalApprovalCopy = getFinalApprovalCopy(item);
-            const executionActivity = getExecutionActivityCopy(latestExecutionEventByItem.get(item.id));
-            const purchaseAttemptCopy = getPurchaseAttemptCopy(item.latestPurchaseAttempt || item.latest_purchase_attempt);
-            const purchaseAttemptState = String(
-              item.latestPurchaseAttempt?.state
-                || item.latest_purchase_attempt?.state
-                || '',
-            ).toLowerCase();
-            const railCopy = executionModeCopy;
+            const totalPrice = Number(item.fundingGoal || item.maxPrice || item.currentPrice || 0);
+            const policyReasons = item.evaluation?.reasons || [];
+            const needsApproval = finalApprovalCopy.required && finalApprovalCopy.status !== 'approved';
             const canRunExecution = Boolean(item.execution?.readiness?.canQueueExecution);
-            const blockedByUnsupportedNetwork = item.execution?.readiness?.state === 'blocked_unsupported_network';
-            const waitingOnTreasuryFunds = purchaseAttemptState === 'awaiting_onchain_funds';
+            const isBuying = busyAction === `execute:${item.id}` || busyAction === `approve:${item.id}`;
 
             return (
-              <article key={item.id} className={`card ${isFocused ? 'card-focused' : ''}`}>
+              <article key={item.id} className="card">
                 {item.imageUrl ? (
                   <img src={item.imageUrl} alt={item.normalizedTitle} />
                 ) : (
-                  <div className="image-fallback card-fallback">Queue item</div>
+                  <div className="image-fallback card-fallback">No image</div>
                 )}
                 <div className="card-body">
-                  <div className="card-topline">
-                    <span>Priority #{item.priority}</span>
-                    <span>{railCopy.label}</span>
-                  </div>
                   <div className="title-row">
                     <h3>{item.normalizedTitle}</h3>
                     <span className={`status-badge quiet status-${deriveItemStatus(item)}`}>{statusCopy.label}</span>
-                    <span className="status-badge quiet">{finalApprovalCopy.label}</span>
-                    {isFocused && <span className="status-badge">Focused</span>}
-                    {nextItem?.id === item.id && !isFocused && <span className="status-badge quiet">Next up</span>}
                   </div>
-                  <p>{item.merchant}</p>
-                  <p>{statusCopy.detail}</p>
-                  <p>
-                    Reserved {formatMoney(item.fundedAmount, item.currency)} of {formatMoney(item.fundingGoal, item.currency)} from the treasury.
-                    Still needed: {formatMoney(reserveShortfall, item.currency)}.
-                  </p>
-                  <p>
-                    Max price {formatMoney(item.maxPrice, item.currency)}. Policy:{' '}
-                    {policyApproved ? 'approved for auto-buy' : item.evaluation?.reasons?.join(', ') || 'pending evaluation'}
-                  </p>
-                  <div className="approval-panel">
-                    <div className="summary-chip">
-                      <span>Execution mode</span>
-                      <strong>{executionModeCopy.label}</strong>
-                    </div>
-                    <div className="summary-chip">
-                      <span>Rail</span>
-                      <strong>{
-                        item.paymentRail === 'x402'
-                          ? 'x402 spend'
-                          : item.paymentRail === 'mpp' && item.fallbackProductType === 'prepaid_card'
-                            ? 'Laso prepaid fallback'
-                            : item.paymentRail === 'mpp'
-                              ? 'Laso gift-card fallback'
-                              : item.paymentRail === 'manual'
-                                ? 'Manual checkout'
-                                : 'TBD'
-                      }</strong>
-                    </div>
-                    <div className="summary-chip">
-                      <span>Execution state</span>
-                      <strong>{executionStateCopy.label}</strong>
-                    </div>
-                    <p className="inline-note">{executionModeCopy.detail}</p>
-                    <p className="inline-note">{executionStateCopy.detail}</p>
-                    <div className="summary-chip">
-                      <span>Final approval</span>
-                      <strong>{finalApprovalCopy.label}</strong>
-                    </div>
-                    <div className="summary-chip">
-                      <span>Approval required</span>
-                      <strong>{finalApprovalCopy.required ? 'Yes' : 'No'}</strong>
-                    </div>
-                    <p className="inline-note">{finalApprovalCopy.detail}</p>
-                    <p className="inline-note">
-                      {executionModeCopy.label === 'x402 spend'
-                        ? 'x402 is the direct spend path. If approval is required, grant it here before the worker can proceed.'
-                        : executionModeCopy.label === 'Manual checkout'
-                          ? 'Manual checkout stays visible when the merchant needs a human to finish the purchase.'
-                          : 'The gift-card fallback path stays visible when x402 is not available or not supported.'}
-                    </p>
-                    {executionActivity && (
-                      <>
-                        <div className="summary-chip">
-                          <span>Latest execution</span>
-                          <strong>{executionActivity.label}</strong>
-                        </div>
-                        <p className="inline-note">{executionActivity.detail}</p>
-                        {executionActivity.lines.map((line) => (
-                          <p key={`${item.id}-${line}`} className="inline-note">{line}</p>
-                        ))}
-                      </>
-                    )}
-                    {purchaseAttemptCopy && (
-                      <>
-                        <div className="summary-chip">
-                          <span>Latest attempt</span>
-                          <strong>{purchaseAttemptCopy.label}</strong>
-                        </div>
-                        <p className="inline-note">{purchaseAttemptCopy.detail}</p>
-                        {purchaseAttemptCopy.lines.map((line) => (
-                          <p key={`${item.id}-attempt-${line}`} className="inline-note">{line}</p>
-                        ))}
-                      </>
-                    )}
-                    {waitingOnTreasuryFunds && treasuryContext?.fundingAddress && (
-                      <>
-                        <p className="inline-note">
-                          Fund the treasury with real {treasuryContext?.treasuryAsset || 'crypto'} on {treasuryContext?.chainId || 'the configured network'}, then reconcile the deposit so this item can retry.
-                        </p>
-                        <div className="button-row button-row-compact">
-                          <button
-                            type="button"
-                            className="secondary"
-                            onClick={() => handleCopyTreasuryAddress(treasuryContext.fundingAddress)}
-                          >
-                            Copy treasury address
-                          </button>
-                          <button
-                            type="button"
-                            className="secondary"
-                            onClick={handleJumpToReconcile}
-                          >
-                            Jump to reconcile
-                          </button>
-                        </div>
-                      </>
-                    )}
-                    {blockedByUnsupportedNetwork && (
-                      <>
-                        <p className="inline-note">
-                          This item is ready for policy and approval, but the treasury is on an unsupported execution network for the current live spend path.
-                        </p>
-                        <div className="button-row button-row-compact">
-                          <button
-                            type="button"
-                            className="secondary"
-                            onClick={handleSwitchToSupportedTreasury}
-                            disabled={busyAction === 'switch-treasury'}
-                          >
-                            {busyAction === 'switch-treasury' ? 'Switching treasury...' : 'Switch treasury to USDC / X Layer'}
-                          </button>
-                        </div>
-                      </>
-                    )}
+                  <div className="card-meta">
+                    <span className="card-merchant">{item.merchant}</span>
+                    <strong className="card-price">{formatMoney(totalPrice, item.currency)}</strong>
                   </div>
-                  {item.syncNote && <p className="inline-note">{item.syncNote}</p>}
-                  <div className="button-row button-row-compact">
-                    <button
-                      type="button"
-                      className={isFocused ? 'ghost active' : 'ghost'}
-                      onClick={() => handleFocus(item.id)}
-                      disabled={busyAction === `focus:${item.id}`}
-                    >
-                      {busyAction === `focus:${item.id}` ? 'Updating focus...' : isFocused ? 'Focused item' : 'Focus this item'}
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary"
-                      onClick={() => handleEvaluate(item.id)}
-                      disabled={item.localOnly || busyAction === `evaluate:${item.id}`}
-                    >
-                      {busyAction === `evaluate:${item.id}` ? 'Evaluating...' : 'Run policy'}
-                    </button>
-                    {finalApprovalCopy.required && finalApprovalCopy.status !== 'approved' ? (
+                  {policyReasons.length > 0 && policyReasons[0] !== 'insufficient_funds' && (
+                    <p className="card-reason">{policyReasons.join(', ').replace(/_/g, ' ')}</p>
+                  )}
+                  <div className="card-actions">
+                    {needsApproval ? (
                       <button
                         type="button"
-                        className="secondary"
                         onClick={() => handleApprove(item.id)}
-                        disabled={item.localOnly || busyAction === `approve:${item.id}`}
+                        disabled={item.localOnly || isBuying}
                       >
-                        {busyAction === `approve:${item.id}` ? 'Approving...' : 'Approve final cart'}
+                        {isBuying ? 'Approving...' : 'Approve & buy now'}
+                      </button>
+                    ) : canRunExecution ? (
+                      <button
+                        type="button"
+                        onClick={() => handleExecute(item.id, item.normalizedTitle)}
+                        disabled={item.localOnly || isBuying}
+                      >
+                        {isBuying ? 'Buying...' : 'Buy now'}
                       </button>
                     ) : (
-                      <div className="inline-note approval-note">
-                        {finalApprovalCopy.required
-                          ? 'Final cart approval is already granted for this item.'
-                          : 'Final cart approval is not required for this item.'}
-                      </div>
+                      <button type="button" className="secondary" disabled>
+                        Waiting for policy...
+                      </button>
                     )}
-                    <button
-                      type="button"
-                      className="primary"
-                      onClick={() => handleExecute(item.id, item.normalizedTitle)}
-                      disabled={item.localOnly || !canRunExecution || busyAction === `execute:${item.id}`}
-                    >
-                      {busyAction === `execute:${item.id}` ? 'Queueing execution...' : 'Run execution'}
-                    </button>
-                  </div>
-                  <div className="row actions">
-                    <input
-                      type="number"
-                      placeholder="25"
-                      value={fundAmounts[item.id] || ''}
-                      onChange={(event) => setFundAmounts({ ...fundAmounts, [item.id]: event.target.value })}
-                      disabled={item.localOnly}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handleFund(item.id)}
-                      disabled={item.localOnly || busyAction === `fund:${item.id}`}
-                    >
-                      {busyAction === `fund:${item.id}` ? 'Reserving...' : 'Reserve crypto from treasury'}
-                    </button>
-                  <div className="inline-note">
-                      Treasury funding is crypto-first. This control earmarks crypto budget to this queue item.
-                    </div>
                   </div>
                 </div>
               </article>
             );
           })}
           {mergedItems.length === 0 && (
-            <p className="empty">
-              No wishlist items yet. Preview a URL, confirm the item details, and let the worker route funds through your chosen strategy.
-            </p>
+            <div className="empty-state">
+              <p className="empty-state-title">Your wishlist is empty.</p>
+              <p className="empty-state-sub">Paste a product link above to add your first item — I'll handle the rest.</p>
+              <button
+                type="button"
+                className="secondary"
+                onClick={handleJumpToImport}
+              >
+                Add an item
+              </button>
+            </div>
           )}
         </div>
       </section>
 
-      <section className="panel full-width">
-        <div className="panel-heading">
-          <div>
-            <p className="section-kicker">Notifications</p>
-            <h2>In-app notifications</h2>
-          </div>
-          <p className="subtle-copy">This is the live in-app feed. XMTP, SMS, and push can fan out from the same events later.</p>
-        </div>
-        <ul className="audit-list">
-          {notificationLogs.map((log) => (
-            <li key={log.id}>
-              <strong>{log.eventType}</strong>
-              <span>{log.detail}</span>
-              <time>{new Date(log.createdAt).toLocaleTimeString()}</time>
-            </li>
-          ))}
-          {notificationLogs.length === 0 && (
-            <li>
-              <strong>notifications_idle</strong>
-              <span>No notification-worthy events yet. Funding, policy denials, and purchases will appear here first.</span>
-              <time>Now</time>
-            </li>
-          )}
-        </ul>
-      </section>
-
-      <section className="panel full-width">
-          <div className="panel-heading">
-          <div>
-            <p className="section-kicker">Audit</p>
-            <h2>Audit trail</h2>
-          </div>
-          <p className="subtle-copy">Every reserve, policy decision, and future purchase attempt should land here for OKX-style visibility.</p>
-        </div>
-        <ul className="audit-list">
-          {auditLogs.map((log) => (
-            <li key={log.id}>
-              <strong>{log.eventType}</strong>
-              <span>{log.detail}</span>
-              <time>{new Date(log.createdAt).toLocaleTimeString()}</time>
-            </li>
-          ))}
-        </ul>
-      </section>
+      {auditLogs.length > 0 && (
+        <details className="panel full-width panel-collapsible">
+          <summary>Recent activity</summary>
+          <ul className="audit-list" style={{ marginTop: '16px' }}>
+            {auditLogs.slice(0, 10).map((log) => (
+              <li key={log.id}>
+                <span>{humanizeEventType(log.eventType)}</span>
+                <time>{new Date(log.createdAt).toLocaleTimeString()}</time>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
     </div>
   );
 }
