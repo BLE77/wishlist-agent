@@ -201,6 +201,7 @@ export function normalizeWishlistItem({ sourceUrl, scraped = {} }) {
     currency: scraped.currency || 'USD',
     productType: inferProductType({ title: scraped.title, category: scraped.category, sourceUrl }),
     confidenceScore: typeof scraped.confidenceScore === 'number' ? scraped.confidenceScore : 0.75,
+    variant: scraped.variant || null,
   };
 }
 
@@ -257,17 +258,54 @@ export function evaluatePurchasePolicy({ item, profile, policy, signals }) {
   };
 }
 
+// Estimate shipping and tax to get a realistic total budget
+export function estimateCosts({ itemPrice, merchant = '' }) {
+  const price = Number(itemPrice) || 0;
+  if (price <= 0) return { itemPrice: 0, shipping: 0, tax: 0, total: 0 };
+
+  const host = String(merchant || '').toLowerCase();
+
+  // Merchant-specific shipping thresholds (best effort)
+  let shipping;
+  if (/amazon/.test(host)) {
+    shipping = price >= 25 ? 0 : 6.99;
+  } else if (/target|walmart|bestbuy/.test(host)) {
+    shipping = price >= 35 ? 0 : 5.99;
+  } else if (/nike|adidas/.test(host)) {
+    shipping = price >= 50 ? 0 : 8.00;
+  } else {
+    // Generic: free shipping over $50, otherwise $7.95 or 10% whichever is higher
+    shipping = price >= 50 ? 0 : Math.max(7.95, price * 0.10);
+  }
+
+  // US average sales tax ~8.5%
+  const tax = price * 0.085;
+
+  const total = price + shipping + tax;
+  return {
+    itemPrice: Number(price.toFixed(2)),
+    shipping: Number(shipping.toFixed(2)),
+    tax: Number(tax.toFixed(2)),
+    total: Number(total.toFixed(2)),
+  };
+}
+
 export function buildWishlistPreviewResponse({ normalized, profile, scraped }) {
   const ai = scraped?.ai || null;
+  const variant = normalized.variant || scraped?.variant || null;
+  const hasVariantId = Boolean(variant?.variantId);
+
   const clarification = buildClarificationState({
     normalized,
     profile,
-    desiredVariant: {
-      size: profile.jeansSize || null,
-      color: null,
-    },
+    desiredVariant: { size: null, color: null },
     sourceType: SOURCE_TYPES.LINK,
-    confirmed: false,
+    confirmed: hasVariantId, // if URL contains a variant ID, treat the variant as resolved
+  });
+
+  const costEstimate = estimateCosts({
+    itemPrice: normalized.currentPrice,
+    merchant: normalized.merchant,
   });
 
   const draft = {
@@ -277,11 +315,14 @@ export function buildWishlistPreviewResponse({ normalized, profile, scraped }) {
     clarificationStatus: clarification.status,
     missingFields: clarification.missingFields,
     desiredVariant: {
-      size: profile.jeansSize || '',
+      size: '',
       color: ai?.detectedColor || '',
     },
-    detectedSize: profile.jeansSize,
+    detectedSize: null,
     detectedColor: ai?.detectedColor || null,
+    variant,
+    costEstimate, // { itemPrice, shipping, tax, total }
+    targetPrice: costEstimate.total || normalized.currentPrice,
     fallbackSearchQuery: ai?.fallbackSearchQuery || null,
     assistantNotes: ai?.notes || null,
     ai: ai
@@ -307,16 +348,23 @@ export function buildWishlistItem({
   walletContext,
   createdAt,
 }) {
-  const size = input.size || normalized.desiredVariant?.size || profile.jeansSize;
+  const size = input.size || normalized.desiredVariant?.size || '';
   const color = input.color || normalized.desiredVariant?.color || '';
   const fundingGoal = parsePrice(input.fundingGoal) ?? normalized.currentPrice ?? 0;
   const fundedAmount = parsePrice(input.fundedAmount) ?? parsePrice(input.reservedAmount) ?? 0;
+  // If URL contains a specific variant identifier (e.g. Shopify ?variant=), the user already picked
+  // the exact item — no clarification needed.
+  const sourceUrlStr = String(input.sourceUrl || normalized.sourceUrl || '');
+  const hasUrlVariant = /[?&](variant|skuId|asin)=/.test(sourceUrlStr)
+    || /\/A-\d+/.test(sourceUrlStr)
+    || /\/(dp|gp\/product)\/[A-Z0-9]{10}/i.test(sourceUrlStr)
+    || Boolean(input.variant?.variantId || normalized.variant?.variantId);
   const clarification = buildClarificationState({
     normalized,
     profile,
     desiredVariant: { size, color },
     sourceType: input.sourceType || SOURCE_TYPES.LINK,
-    confirmed: Boolean(input.confirmAnswers || input.answers || input.confirmedVariant),
+    confirmed: Boolean(input.confirmAnswers || input.answers || input.confirmedVariant || hasUrlVariant),
   });
   const forceDraft = input.status === ITEM_STATUSES.DRAFT || input.saveAsDraft;
   const status = forceDraft
@@ -586,24 +634,25 @@ export function buildClarificationState({
     });
   }
 
-  if (isPhysical) {
-    if (!confirmed || !desiredVariant.size) {
+  // If the variant is explicitly confirmed (e.g. URL had ?variant=XXX), skip size/color checks.
+  if (isPhysical && !confirmed) {
+    if (!desiredVariant.size) {
       missingFields.push({
         field: 'size',
         reason: 'size_requires_confirmation',
-        suggestedValue: desiredVariant.size || profile.jeansSize || null,
+        suggestedValue: null,
       });
     }
 
-    if (!confirmed || !desiredVariant.color) {
+    if (!desiredVariant.color) {
       missingFields.push({
         field: 'color',
         reason: 'color_requires_confirmation',
-        suggestedValue: desiredVariant.color || null,
+        suggestedValue: null,
       });
     }
 
-    if (!confirmed || !desiredVariant.size || !desiredVariant.color) {
+    if (!desiredVariant.size || !desiredVariant.color) {
       missingFields.push({
         field: 'exact_variant',
         reason: 'variant_requires_confirmation',

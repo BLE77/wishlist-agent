@@ -155,72 +155,83 @@ export function createWorkerService({
       const previousBalance = Number(walletContext.lastKnownBalance || 0);
       const detectedBalance = Number(detection.detectedBalance || 0);
       const balanceDelta = Number((detectedBalance - previousBalance).toFixed(6));
+      const currentAvailable = Number(walletContext.availableBalance || 0);
 
-      if (!(balanceDelta > TREASURY_BALANCE_EPSILON)) {
+      // Check for drift: on-chain balance > DB available (e.g. after manual swap or stale state)
+      const hasDrift = detectedBalance > currentAvailable + TREASURY_BALANCE_EPSILON;
+      const hasIncrease = balanceDelta > TREASURY_BALANCE_EPSILON;
+
+      if (!hasIncrease && !hasDrift) {
         continue;
       }
 
       detectedCount += 1;
       const timestamp = now().toISOString();
+      // Always resync availableBalance to match the on-chain balance. Item-level reservedAmount
+      // fields track per-item budget commitments independently.
       const nextWalletContext = await repository.updateWalletContext(walletContext.userId, {
         lastKnownBalance: detectedBalance,
-        availableBalance: Number((Number(walletContext.availableBalance || 0) + balanceDelta).toFixed(6)),
+        availableBalance: detectedBalance,
         lastSyncedAt: timestamp,
       });
 
-      const fundingEvent = await repository.createFundingEvent({
-        userId: walletContext.userId,
-        itemId: null,
-        type: 'crypto_detected',
-        amount: balanceDelta,
-        asset: walletContext.treasuryAsset,
-        txHash: null,
-        provider: detection.provider || DEFAULT_TREASURY_MONITOR_PROVIDER,
-        externalRef: `${detection.provider || DEFAULT_TREASURY_MONITOR_PROVIDER}:${walletContext.fundingAddress}:${detectedBalance}`,
-        metadata: {
-          source: 'automatic_treasury_monitor',
-          previousBalance,
-          detectedBalance,
-          chainId: walletContext.chainId,
-          fundingAddress: walletContext.fundingAddress,
-        },
-        createdAt: timestamp,
-      });
-
-      await repository.appendAuditLog({
-        userId: walletContext.userId,
-        itemId: null,
-        eventType: 'treasury_balance_detected',
-        detail: `Detected ${balanceDelta.toFixed(2)} ${walletContext.treasuryAsset} onchain for ${walletContext.fundingAddress}.`,
-        metadata: {
-          previousBalance,
-          detectedBalance,
-          balanceDelta,
-          provider: detection.provider || DEFAULT_TREASURY_MONITOR_PROVIDER,
-          fundingEventId: fundingEvent.id,
-          walletScope: summarizeWalletScope({ walletContext: nextWalletContext || walletContext }),
-        },
-        createdAt: timestamp,
-      });
-
-      const syncQueued = await repository.hasOpenJob?.({
-        userId: walletContext.userId,
-        jobType: 'sync_wallet',
-      });
-
-      if (!syncQueued) {
-        await repository.enqueueJob({
+      // Only create a funding event + enqueue sync if there was actually a new deposit.
+      // Drift-only resyncs just update the wallet context silently.
+      if (hasIncrease) {
+        const fundingEvent = await repository.createFundingEvent({
           userId: walletContext.userId,
           itemId: null,
-          jobType: 'sync_wallet',
-          payload: {
-            reason: 'automatic_treasury_monitor',
-            fundingEventId: fundingEvent.id,
+          type: 'crypto_detected',
+          amount: balanceDelta,
+          asset: walletContext.treasuryAsset,
+          txHash: null,
+          provider: detection.provider || DEFAULT_TREASURY_MONITOR_PROVIDER,
+          externalRef: `${detection.provider || DEFAULT_TREASURY_MONITOR_PROVIDER}:${walletContext.fundingAddress}:${detectedBalance}`,
+          metadata: {
+            source: 'automatic_treasury_monitor',
+            previousBalance,
             detectedBalance,
-            provider: detection.provider || DEFAULT_TREASURY_MONITOR_PROVIDER,
+            chainId: walletContext.chainId,
+            fundingAddress: walletContext.fundingAddress,
           },
-          runAt: timestamp,
+          createdAt: timestamp,
         });
+
+        await repository.appendAuditLog({
+          userId: walletContext.userId,
+          itemId: null,
+          eventType: 'treasury_balance_detected',
+          detail: `Detected ${balanceDelta.toFixed(2)} ${walletContext.treasuryAsset} onchain for ${walletContext.fundingAddress}.`,
+          metadata: {
+            previousBalance,
+            detectedBalance,
+            balanceDelta,
+            provider: detection.provider || DEFAULT_TREASURY_MONITOR_PROVIDER,
+            fundingEventId: fundingEvent.id,
+            walletScope: summarizeWalletScope({ walletContext: nextWalletContext || walletContext }),
+          },
+          createdAt: timestamp,
+        });
+
+        const syncQueued = await repository.hasOpenJob?.({
+          userId: walletContext.userId,
+          jobType: 'sync_wallet',
+        });
+
+        if (!syncQueued) {
+          await repository.enqueueJob({
+            userId: walletContext.userId,
+            itemId: null,
+            jobType: 'sync_wallet',
+            payload: {
+              reason: 'automatic_treasury_monitor',
+              fundingEventId: fundingEvent.id,
+              detectedBalance,
+              provider: detection.provider || DEFAULT_TREASURY_MONITOR_PROVIDER,
+            },
+            runAt: timestamp,
+          });
+        }
       }
     }
 
